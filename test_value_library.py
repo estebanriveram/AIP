@@ -6,7 +6,7 @@ from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONF
 from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
-                               ValueModel, framework_from_dict, framework_to_dict, validate)
+                               ValueModel, build_drivers, legacy_drivers, framework_from_dict, framework_to_dict, validate)
 
 
 class Formulas(unittest.TestCase):
@@ -182,6 +182,67 @@ class SerieAnual(unittest.TestCase):
         fila = r["comparison"][0]
         self.assertAlmostEqual(fila["delta_net_value"], 0.5 * base, delta=1.0)
         self.assertEqual(p.drivers[0].sub_criteria[0].annual_series_cop[0], 1e9)
+
+
+class Adaptador(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.e = _motor()
+
+    def vnt(self, drivers):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.e.evaluate(_make_project(drivers=drivers))["net_value_COP"]
+
+    def _dos(self, formula):
+        fw = _fw(); m = fw.models["TyD.VD-1-A"]
+        m.questions = [Question("sin", "ENS sin", "MWh/año"), Question("con", "ENS con", "MWh/año", maximum=1000.0)]
+        m.formula = formula
+        return fw
+
+    def test_modelo_lineal(self):
+        d = build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 450.0}})
+        sc = d[0].sub_criteria[0]
+        self.assertEqual((sc.delta_annual, sc.price_per_unit, d[0].id), (450.0, 335000.0, "VD-1"))
+
+    def test_pesos(self):
+        fw = _fw(); fw.reto_weights = {"TyD": {"VD-1": 2.0}}; fw.assignments[0].weight = 0.5
+        a = {"VD-1-A": {"delta": 450.0}}
+        d = build_drivers(fw, "TyD", a)
+        self.assertEqual((d[0].weight, d[0].sub_criteria[0].weight), (2.0, 0.5))
+        self.assertAlmostEqual(self.vnt(d), self.vnt(build_drivers(_fw(), "TyD", a)), places=4)
+
+    def test_cantidad_no_positiva_se_omite(self):
+        self.assertEqual(build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 0.0}}), [])
+
+    def test_formula_de_dos_preguntas(self):
+        d = build_drivers(self._dos("(sin - con) * P"), "TyD", {"VD-1-A": {"sin": 500, "con": 50}})
+        sc = d[0].sub_criteria[0]
+        self.assertEqual(sc.delta_annual * sc.price_per_unit, 150750000)
+
+    def test_formula_con_anio(self):
+        d = build_drivers(self._dos("(sin - con) * P * min(anio, 5) / 5"), "TyD",
+                          {"VD-1-A": {"sin": 500, "con": 50}})
+        serie = d[0].sub_criteria[0].annual_series_cop
+        self.assertEqual((len(serie), serie[0], serie[9]), (150, 30150000.0, 150750000.0))
+
+    def test_respuestas_invalidas(self):
+        fw = self._dos("(sin - con) * P")
+        for resp, clave in (({"sin": 500}, "con"), ({"sin": 500, "con": 2000}, "con"),
+                            ({"sin": -1, "con": 0}, "sin"), ({"sin": 1, "con": 0, "otra": 1}, "otra"),
+                            ({"sin": float("nan"), "con": 0}, "sin")):
+            with self.assertRaises(ValueError) as c:
+                build_drivers(fw, "TyD", {"VD-1-A": resp})
+            self.assertIn(clave, str(c.exception))
+
+    def test_medida_sin_modelo(self):
+        with self.assertRaises(ValueError) as c:
+            build_drivers(_fw(), "Gas", {"VD-1-A": {"delta": 1}})
+        self.assertIn("VD-1-A", str(c.exception))
+
+    def test_calificacion_como_hoy(self):
+        self.assertEqual(build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 3}}, "concept_rating"), [])
+        d = build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 7}}, "concept_rating")
+        self.assertEqual(d[0].sub_criteria[0].type, "concept_rating")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from epm_core import DriverInput, SubCriterionInput
 from epm_formulas import FormulaError, compile_formula
 
 ANIO = "anio"
@@ -192,6 +193,104 @@ def validate(fw: Framework) -> list:
             if not _numero(w) or w < 0:
                 err.append(f"{bu}/{vd}: peso de reto invalido.")
     return err
+
+
+# ── Respuestas del analista -> beneficios ────────────────────────────────────
+
+def _omitir(valor: float, methodology: str) -> bool:
+    """Regla del asistente: calificacion <= 3 o cantidad <= 0 no genera beneficio."""
+    return valor <= (3 if methodology == "concept_rating" else 0)
+
+
+def _armar(items: list) -> list:
+    """items: (vd_id, nombre del reto, peso del reto, SubCriterionInput)."""
+    grupos: dict = {}
+    for vd_id, reto, peso, sc in items:
+        grupos.setdefault(vd_id, {"reto": reto, "peso": peso, "scs": []})["scs"].append(sc)
+    return [DriverInput(id=vd, reto=g["reto"], sub_criteria=g["scs"], weight=g["peso"])
+            for vd, g in grupos.items()]
+
+
+def legacy_drivers(sub_criteria: dict, answers: dict, methodology: str) -> list:
+    """Beneficios como los arma el asistente sin la biblioteca."""
+    tipo = "concept_rating" if methodology == "concept_rating" else "monetizable"
+    items = []
+    for code, info in sub_criteria.items():
+        delta = float(answers.get(code, 0.0))
+        if _omitir(delta, methodology):
+            continue
+        items.append((info.get("vd_id", "VD-1"), info.get("reto", ""), 1.0, SubCriterionInput(
+            id=code, label=info.get("label", code), type=tipo, delta_annual=delta,
+            unit=info.get("unit", ""), price_per_unit=float(info.get("price_COP", 0) or 0),
+            weight=1.0)))
+    return _armar(items)
+
+
+def _alias_lineal(m: ValueModel) -> Optional[str]:
+    """Alias del precio si el modelo es exactamente `delta * precio`."""
+    if len(m.questions) == 1 and m.questions[0].var == "delta" and len(m.prices) == 1:
+        alias = next(iter(m.prices))
+        if m.formula.replace(" ", "") == f"delta*{alias}":
+            return alias
+    return None
+
+
+def _respuestas(m: ValueModel, dadas: dict) -> dict:
+    preguntas = {q.var: q for q in m.questions}
+    sobran = set(dadas) - set(preguntas)
+    if sobran:
+        raise ValueError(f"{m.id}: respuestas desconocidas: {', '.join(sorted(sobran))}.")
+    out = {}
+    for var, q in preguntas.items():
+        if var not in dadas:
+            if q.required:
+                raise ValueError(f"{m.id}: falta la respuesta '{var}'.")
+            continue
+        v = float(dadas[var])
+        if (not math.isfinite(v) or (q.minimum is not None and v < q.minimum)
+                or (q.maximum is not None and v > q.maximum)):
+            raise ValueError(f"{m.id}: la respuesta '{var}' = {v} esta fuera de los limites.")
+        out[var] = v
+    return out
+
+
+def build_drivers(fw: Framework, bu: str, answers: dict, methodology: str = "driver_based",
+                  years: int = ANIOS_MAX) -> list:
+    """DriverInput desde las respuestas {codigo de medida: {variable: valor}}."""
+    asignados = [(a, fw.models[a.model_id]) for a in fw.assignments if a.bu == bu]
+    sin_modelo = set(answers) - {m.measure for _, m in asignados}
+    if sin_modelo:
+        raise ValueError(f"Medidas sin modelo en {bu} (version {fw.version}): "
+                         f"{', '.join(sorted(sin_modelo))}.")
+    items = []
+    for a, m in asignados:
+        dadas = answers.get(m.measure)
+        if not dadas:
+            continue
+        valores = _respuestas(m, dadas)
+        precios = {alias: fw.prices[code].value for alias, code in m.prices.items()}
+        comun = dict(id=m.measure, label=m.name, unit=m.unit, weight=a.weight)
+        alias = _alias_lineal(m)
+        if alias:
+            if _omitir(valores["delta"], methodology):
+                continue
+            tipo = "concept_rating" if methodology == "concept_rating" else "monetizable"
+            sc = SubCriterionInput(type=tipo, delta_annual=valores["delta"],
+                                   price_per_unit=float(precios[alias]), **comun)
+        else:
+            if methodology == "concept_rating":
+                raise ValueError(f"{m.id}: la calificacion en escala solo aplica a modelos lineales.")
+            f = compile_formula(m.formula, set(valores) | set(precios) | {ANIO})
+            if ANIO in f.names:
+                serie = [f.evaluate({**valores, **precios, ANIO: t}) for t in range(1, years + 1)]
+                sc = SubCriterionInput(type="monetizable", price_per_unit=1.0,
+                                       annual_series_cop=serie, **comun)
+            else:
+                sc = SubCriterionInput(type="monetizable", price_per_unit=1.0,
+                                       delta_annual=f.evaluate({**valores, **precios}), **comun)
+        items.append((m.vd_id, fw.retos[m.vd_id],
+                      fw.reto_weights.get(bu, {}).get(m.vd_id, 1.0), sc))
+    return _armar(items)
 
 
 # ── Versiones y aprobacion ───────────────────────────────────────────────────
