@@ -60,7 +60,7 @@ class Formulas(unittest.TestCase):
 
     def test_operaciones_y_funciones(self):
         self.assertEqual(self.ev("(a - b) * P", a=500, b=50, P=335000), 150750000)
-        self.assertEqual(self.ev("si(a > 10, a, 0) + max(a, 3) + min(a, 3) + abs(-a)", a=5), 18)
+        self.assertEqual(self.ev("si(a > 10, a, 0) + max(a, 3) + min(a, 3) + abs(-a)", a=5), 13)
         self.assertEqual(self.ev("vf_lineal(a, 1000)", a=5), 500)
 
     def test_rechaza_codigo(self):
