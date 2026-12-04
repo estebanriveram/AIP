@@ -1,6 +1,6 @@
 {
   "value_framework": {
-    "enabled": false,
+    "enabled": true,
     "path": "value_framework"
   },
   "_metadata": {

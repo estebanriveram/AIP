@@ -378,11 +378,12 @@ class Interruptor(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return PortfolioLoader(cfg).from_bytes(CSV, "p.csv")
 
-    def test_apagado_por_defecto(self):
+    def test_apagado_por_defecto_y_encendido_en_esta_instalacion(self):
+        # el codigo sigue apagado por defecto; el usuario autorizo encender config.json (D-31)
         self.assertIs(DEFAULT_CONFIG["value_framework"]["enabled"], False)
         raiz = Path(__file__).parent
         self.assertIs(json.loads((raiz / "config.json").read_text(encoding="utf-8"))
-                      ["value_framework"]["enabled"], False)
+                      ["value_framework"]["enabled"], True)
 
     def test_apagado_no_cambia_nada(self):
         self.assertIsNone(active_framework({"value_framework": {"enabled": False}}, Path(".")))

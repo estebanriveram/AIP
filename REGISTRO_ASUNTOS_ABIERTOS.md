@@ -2053,3 +2053,20 @@ podían entrar al repositorio público.
 - `value_framework/index.json` (bitácora con identificadores y motivos) sí entra al repositorio.
 - El asistente de consola (`_capture_sc`) sigue con `value_drivers`; `shadow_prices_indicators` no se carga.
 - Sin autenticación, «quien propone no aprueba» se apoya en la identidad declarada.
+
+### D-31 · Biblioteca de valor encendida
+
+**Causa.** El usuario autorizó encenderla (2026-12-03) después de ver las diferencias de importación y la
+recomendación de esperar a las pantallas del admin.
+
+**Cambio.** `config.json`: `value_framework.enabled = true`. El valor por defecto del código sigue apagado.
+
+**Pruebas.** La prueba del interruptor falló antes del cambio y pasa después. `test_value_library.py`: 56, OK.
+Suite: 401, OK. Simulaciones: 103/103.
+
+**Efecto.** Al importar: `Gas` `delta_conex` pasa de 4.100.000 a 3.500.000 por conexión; las columnas sin
+indicador en el negocio ya no se importan y quedan avisadas
+(`docs/superpowers/specs/2026-12-diferencias-de-importacion.md`). Los precios dejan de editarse en Config.
+
+**Lo que sigue abierto.** Hasta la entrega 3 no hay pantalla para cambiar precios ni fórmulas: solo por código
+(`FrameworkStore`). Para volver atrás: poner `enabled` en `false`. Siguen los pendientes de D-30.
