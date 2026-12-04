@@ -214,11 +214,15 @@ def _(r: SimResult):
     p = _proj("TyD-01", "TyD", 15_000_000_000, drivers=drivers,
               risk=_risk(4, 3, 1, 1))
     res = eng.evaluate(p)
-    r.check(res["net_value_COP"] > 0, f"VNT TyD = {res['net_value_COP']/1e6:.0f} MM")
-    r.check(res["value_efficiency_index"] > 0, "VEI > 0")
+    # Sin curva propia, este caso usa la tasa TyD de respaldo. Con el 15 %
+    # retirado en D-21 daba VNT positivo; con 5,5 % es negativo. El signo
+    # depende del parametro, asi que se verifica la coherencia de los indicadores.
+    vnt = res["net_value_COP"]
+    r.check((res["value_efficiency_index"] > 0) == (vnt > 0),
+            f"VEI coherente con VNT TyD = {vnt/1e6:.0f} MM")
     r.check(len(res["driver_results"]) == 2, "2 drivers procesados")
     r.check(res["delta_r_npv_COP"] > 0, "ΔR > 0 (riesgo mitigado)")
-    r.check(res["eav_COP"] > 0, "EAV > 0")
+    r.check((res["eav_COP"] > 0) == (vnt > 0), "EAV coherente con VNT")
     r.check(res["horizon_asset_years"] > 0, "Horizonte activo > 0")
 
 @sim("S1.2 AyA: VD-1-C Agua + VD-1-D ICTAC + VD-3-B Conexiones", "S1 ValueEngine")

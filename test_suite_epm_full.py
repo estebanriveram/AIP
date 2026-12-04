@@ -29,7 +29,7 @@ Ejecutar:
     python test_suite_epm_full.py
 """
 from __future__ import annotations
-import sys, os, io, json, csv, copy, hashlib, tempfile, unittest, time, math
+import sys, os, io, json, csv, copy, hashlib, tempfile, unittest, time, math, contextlib
 from pathlib import Path
 from typing import List, Dict, Optional
 
@@ -50,7 +50,7 @@ from epm_core import (
     ValueEngine, EnterpriseOptimizer, AssetDegradationEngine,
     AssetRegistryStore,
     PortfolioOptimizer, BudgetPeriod,
-    _preselect_by_eav,
+    _resolve_exclusion_groups,
     SnapshotStore, DependencyEngine, PortfolioLoader, SensitivityAnalyst,
     EVMEngine, OutageCalendar, WorkflowEngine,
     PlanVersionStore,
@@ -535,13 +535,7 @@ class S2_MILP_Constraints(unittest.TestCase):
     # ── R3d: Exclusion por grupo ───────────────────────────────────────────────
 
     def test_r3d_group_exclusion(self):
-        """R3d: Del grupo de exclusion, solo 1 seleccionado.
-
-        Nota: desde que _preselect_by_eav corre sin condiciones antes del
-        MILP (grupo S32), cada exclusion_group_id ya llega reducido a <=1
-        alternativa — esta prueba pasa por eso, no porque R3d se haya
-        ejercitado. El guardián real de R3d por sí solo es
-        S32_PreseleccionPorEAV.test_r3d_sigue_activo_si_se_desactiva_la_preseleccion."""
+        """R3d: Del grupo de exclusion, solo 1 seleccionado."""
         projs = []
         for i in range(3):
             p = self._p(f"PG{i}", year=2026)
@@ -2124,11 +2118,6 @@ class S20_FullIntegration(unittest.TestCase):
                              "R3c: alternativas excluyentes coexisten")
 
             # R3d: Max 1 del grupo GAS_ESG
-            # Nota: desde que _preselect_by_eav corre sin condiciones antes
-            # del MILP (grupo S32), GAS_ESG ya llega reducido a <=1 antes de
-            # esta aserción — pasa por eso, no porque R3d se haya ejercitado
-            # aquí. El guardián real de R3d por sí solo es
-            # S32_PreseleccionPorEAV.test_r3d_sigue_activo_si_se_desactiva_la_preseleccion.
             gas_esg = [p for p in pids if "GAS_ESG" in p]
             self.assertLessEqual(len(gas_esg), 1, "R3d: grupo violado")
 
@@ -2799,13 +2788,7 @@ class S23_MILP_Nucleo(unittest.TestCase):
 
     def test_r3d_exclusion_de_grupo_deja_pasar_exactamente_uno(self):
         """Tres alternativas del mismo grupo excluyente, todas atractivas:
-        el grupo debe ceder exactamente una, no ninguna ni varias.
-
-        Nota: desde que _preselect_by_eav corre sin condiciones antes del
-        MILP (grupo S32), cada exclusion_group_id ya llega reducido a <=1
-        alternativa — esta prueba pasa por eso, no porque R3d se haya
-        ejercitado. El guardián real de R3d por sí solo es
-        S32_PreseleccionPorEAV.test_r3d_sigue_activo_si_se_desactiva_la_preseleccion."""
+        el grupo debe ceder exactamente una, no ninguna ni varias."""
         projs = [self._bueno(f"PG{i}", capex=500_000_000, delta=2000.0)
                 for i in range(3)]
         for p in projs:
@@ -4750,332 +4733,58 @@ class S31_PerfilCapexPorAnio(unittest.TestCase):
 # S32 — PRESELECCIÓN DE ALTERNATIVAS POR VALOR ANUAL EQUIVALENTE
 # ─────────────────────────────────────────────────────────────────────────────
 
-class S32_PreseleccionPorEAV(unittest.TestCase):
-    """Dentro de un exclusion_group_id, gana la alternativa de mayor EAV,
-    no la de mayor VNT crudo — salvo que una esté protegida (no-discrecional
-    o con Gasto Comprometido ya firmado), en cuyo caso esa gana sin importar
-    su EAV."""
+class S32_GruposDeAlternativas(unittest.TestCase):
+    """Reglas previas al MILP sobre exclusion_group_id (D-22 reemplaza la
+    preseleccion por EAV de D-10): solo una alternativa protegida desplaza a
+    sus hermanas."""
 
     def setUp(self):
         self.cfg = _cfg()
-        self.engine = ValueEngine(self.cfg)
 
-    def test_preseleccion_elige_mayor_eav_no_mayor_vnt(self):
-        """Prueba decisiva: una alternativa de vida larga con VNT crudo mayor
-        pierde frente a una de vida corta con EAV mayor. Esta prueba debe
-        fallar si _preselect_by_eav no existe o si usa net_value_COP.
+    def _par(self, gid, **protegida):
+        a = _make_project(pid="PROT", capex=50_000_000_000,
+                          exclusion_group_id=gid, **protegida)
+        b = _make_project(pid="LIBRE", capex=8_000_000_000, exclusion_group_id=gid)
+        return a, b
 
-        get_horizon_for_asset() resuelve el horizonte por asset_type (con
-        fallback a TyD._default=30 si no se declara). Sin asset_type
-        explícito, ambas alternativas caerían en ese mismo fallback: con
-        horizonte idéntico, EAV = VNT / mismo_factor_de_anualidad para las
-        dos, así que EAV nunca podría invertir el orden de VNT — el caso no
-        discriminaría nada de lo que dice probar. Por eso aquí se declara
-        asset_type distinto para cada una (activos reales de TyD, con vidas
-        útiles muy distintas: 30a vs 10a), y el CAPEX/beneficio anual de
-        cada una se calibra para que la ganadora por VNT crudo (larga,
-        pago lento: bajo beneficio anual frente a su CAPEX) y la ganadora
-        por EAV (corta, pago rápido: beneficio anual casi igual a su CAPEX)
-        efectivamente se separen — un simple reescalado proporcional de
-        ambas alternativas no basta, EAV es monótono con VNT cuando el
-        horizonte coincide."""
-        sc_grande = _make_sc("VD-1-A", delta=30_000.0, price=335_000)
-        larga = _make_project(
-            pid="ALT_LARGA", capex=50_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_grande])],
-            exclusion_group_id="NECESIDAD_X",
-        )
-        larga.asset_type = "transformador_potencia"  # TyD: 30 años
-        larga.analysis_horizon_years = self.engine.get_horizon_for_asset(larga)
-        sc_chica = _make_sc("VD-1-A", delta=22_000.0, price=335_000)
-        corta = _make_project(
-            pid="ALT_CORTA", capex=8_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_chica])],
-            exclusion_group_id="NECESIDAD_X",
-        )
-        corta.asset_type = "sistema_control_SCADA"  # TyD: 10 años
-        corta.analysis_horizon_years = self.engine.get_horizon_for_asset(corta)
-        # Confirmar la premisa del caso antes de probar la función: la larga
-        # debe tener mayor VNT crudo Y menor EAV que la corta — si el config
-        # cambia y esto deja de cumplirse, la prueba debe fallar aquí, no en
-        # un assertEqual confuso más abajo.
-        r_larga = self.engine.evaluate(larga)
-        r_corta = self.engine.evaluate(corta)
-        self.assertGreater(r_larga["net_value_COP"], r_corta["net_value_COP"],
-                            "Premisa del caso: la larga debe ganar por VNT crudo")
-        self.assertGreater(r_corta["eav_COP"], r_larga["eav_COP"],
-                            "Premisa del caso: la corta debe ganar por EAV")
+    def test_obligatoria_desplaza_a_la_hermana(self):
+        candidatos, descartados = _resolve_exclusion_groups(
+            list(self._par("Y", is_mandatory=True)))
+        self.assertEqual([p.id for p in candidatos], ["PROT"])
+        self.assertEqual(descartados[0][0].id, "LIBRE")
 
-        ganadores, descartados = _preselect_by_eav([larga, corta], self.engine)
-        ids_ganadores = {p.id for p in ganadores}
-        self.assertEqual(ids_ganadores, {"ALT_CORTA"})
-        self.assertEqual(len(descartados), 1)
-        self.assertEqual(descartados[0][0].id, "ALT_LARGA")
-        self.assertEqual(descartados[0][1].id, "ALT_CORTA")
+    def test_comprometida_desplaza_a_la_hermana(self):
+        candidatos, _ = _resolve_exclusion_groups(
+            list(self._par("C", is_committed=True)))
+        self.assertEqual([p.id for p in candidatos], ["PROT"])
 
-    def test_preseleccion_respeta_obligatoria_aunque_tenga_menor_eav(self):
-        """Lo no-discrecional pesa más que el EAV."""
-        obligatoria = _make_project(
-            pid="ALT_OBLIGATORIA", capex=50_000_000_000, exec_year=2026,
-            exclusion_group_id="NECESIDAD_Y", is_mandatory=True,
-        )
-        mejor_eav = _make_project(
-            pid="ALT_MEJOR_EAV", capex=8_000_000_000, exec_year=2026,
-            exclusion_group_id="NECESIDAD_Y",
-        )
-        ganadores, descartados = _preselect_by_eav([obligatoria, mejor_eav], self.engine)
-        ids_ganadores = {p.id for p in ganadores}
-        self.assertEqual(ids_ganadores, {"ALT_OBLIGATORIA"})
-
-    def test_preseleccion_dos_obligatorias_falla(self):
-        """Dos alternativas no-discrecionales en el mismo grupo son un error
-        de captura, no un caso a resolver en silencio — mismo criterio que
-        ya existe hoy en la restricción R3d de ambos optimizadores."""
+    def test_dos_obligatorias_falla(self):
         a = _make_project(pid="A", exclusion_group_id="Z", is_mandatory=True)
         b = _make_project(pid="B", exclusion_group_id="Z", is_mandatory=True)
         with self.assertRaises(ValueError):
-            _preselect_by_eav([a, b], self.engine)
+            _resolve_exclusion_groups([a, b])
 
-    def test_preseleccion_no_toca_proyectos_sin_grupo(self):
-        p1 = _make_project(pid="SIN_GRUPO_1")
-        p2 = _make_project(pid="SIN_GRUPO_2")
-        ganadores, descartados = _preselect_by_eav([p1, p2], self.engine)
-        self.assertEqual({p.id for p in ganadores}, {"SIN_GRUPO_1", "SIN_GRUPO_2"})
-        self.assertEqual(descartados, [])
-
-    def test_preseleccion_grupo_de_un_solo_elemento_no_se_descarta(self):
-        p = _make_project(pid="UNICA", exclusion_group_id="SOLO_UNA")
-        ganadores, descartados = _preselect_by_eav([p], self.engine)
-        self.assertEqual({p.id for p in ganadores}, {"UNICA"})
-        self.assertEqual(descartados, [])
-
-    def test_preseleccion_respeta_comprometida_aunque_tenga_menor_eav(self):
-        """Gasto Comprometido (contrato ya firmado) pesa más que el EAV,
-        igual que lo obligatorio."""
-        comprometida = _make_project(
-            pid="ALT_COMPROMETIDA", capex=50_000_000_000, exec_year=2026,
-            exclusion_group_id="NECESIDAD_COMP", is_committed=True,
-        )
-        mejor_eav = _make_project(
-            pid="ALT_MEJOR_EAV_2", capex=8_000_000_000, exec_year=2026,
-            exclusion_group_id="NECESIDAD_COMP",
-        )
-        ganadores, descartados = _preselect_by_eav([comprometida, mejor_eav], self.engine)
-        ids_ganadores = {p.id for p in ganadores}
-        self.assertEqual(ids_ganadores, {"ALT_COMPROMETIDA"})
-
-    def test_preseleccion_comprometida_y_obligatoria_en_el_mismo_grupo_falla(self):
-        """Una comprometida y una obligatoria compitiendo en el mismo grupo
-        son dos protecciones distintas reclamando la misma necesidad — error
-        de captura, no un caso a resolver en silencio."""
-        obligatoria = _make_project(pid="OBL", exclusion_group_id="ZZ", is_mandatory=True)
-        comprometida = _make_project(pid="COMP", exclusion_group_id="ZZ", is_committed=True)
+    def test_comprometida_y_obligatoria_en_el_mismo_grupo_falla(self):
+        a = _make_project(pid="OBL", exclusion_group_id="ZZ", is_mandatory=True)
+        b = _make_project(pid="COMP", exclusion_group_id="ZZ", is_committed=True)
         with self.assertRaises(ValueError):
-            _preselect_by_eav([obligatoria, comprometida], self.engine)
+            _resolve_exclusion_groups([a, b])
 
-    def test_r3d_sigue_activo_si_se_desactiva_la_preseleccion(self):
-        """La preselección por EAV ahora reduce cada grupo a <=1 ANTES de
-        que el MILP corra, así que su propia restricción de exclusión de
-        grupo (R3d / Restricción 5) nunca se ejercita en la práctica — tres
-        pruebas preexistentes que decían vigilarla (S2, S20, S23) ahora
-        pasan por esa razón, no por la restricción MILP misma. Esta prueba
-        restaura cobertura real: desactiva la preselección (monkeypatch a
-        una función identidad que no descarta nada) y confirma que la
-        restricción del MILP, sola, sigue impidiendo que se seleccione más
-        de una alternativa del mismo grupo."""
-        import unittest.mock as _mock
+    def test_sin_protegidas_ni_grupo_nada_se_descarta(self):
+        projs = [_make_project(pid="G1", exclusion_group_id="G"),
+                 _make_project(pid="G2", exclusion_group_id="G"),
+                 _make_project(pid="SOLO")]
+        candidatos, descartados = _resolve_exclusion_groups(projs)
+        self.assertEqual([p.id for p in candidatos], ["G1", "G2", "SOLO"])
+        self.assertEqual(descartados, [])
 
-        def _identidad(projects, engine):
-            return list(projects), []
-
-        # Ambas alternativas deben tener VNT fuertemente positivo (~5.500 MM
-        # y ~5.300 MM COP, verificado): el optimizador las QUIERE a ambas, no
-        # hay que forzarlo. Si no fuera así, "a lo sumo 1 seleccionado" sería
-        # trivialmente cierto por falta de presupuesto/atractivo y no
-        # probaría que la restricción de grupo es la que está actuando —
-        # verificado empíricamente desactivando temporalmente la restricción
-        # de grupo del MILP: sin ella el solver selecciona AMBAS (2), con
-        # ella exactamente 1.
-        sc_a = _make_sc("VD-1-A", delta=2000.0, price=335_000)
-        alt_a = _make_project(
-            pid="R3D_A", capex=500_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_a])],
-            exclusion_group_id="NECESIDAD_R3D",
-        )
-        alt_a.asset_type = "_default"
-        sc_b = _make_sc("VD-1-A", delta=1900.0, price=335_000)
-        alt_b = _make_project(
-            pid="R3D_B", capex=450_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_b])],
-            exclusion_group_id="NECESIDAD_R3D",
-        )
-        alt_b.asset_type = "_default"
-        periods_simple = [BudgetPeriod(year=2026, budget_COP=100_000_000_000)]
-        with _mock.patch.object(epm_core, "_preselect_by_eav", side_effect=_identidad):
-            opt = PortfolioOptimizer(config=self.cfg)
-            result = opt.optimize([alt_a, alt_b], periods_simple, base_year=2026)
-        ids_seleccionados = [s["project_id"] for s in result.selected]
-        self.assertEqual(
-            len(ids_seleccionados), 1,
-            "Con la preselección desactivada y ambas alternativas de VNT "
-            "fuertemente positivo (el optimizador las quiere a ambas), la "
-            "restricción de exclusión de grupo del MILP (Restricción 5) debe "
-            "seguir permitiendo exactamente 1 de NECESIDAD_R3D — ni 0 ni 2.",
-        )
-
-    def test_portfolio_simple_usa_preseleccion(self):
-        """La alternativa descartada por EAV nunca debe llegar a competir
-        por presupuesto (no debe aparecer en selected) — pero tampoco debe
-        desaparecer en silencio: debe aparecer en postponed con la razón
-        explícita (spec sección 6: 'no desaparecen en silencio, se reportan
-        con la razón')."""
-        opt = PortfolioOptimizer(config=self.cfg)
-        sc_grande = _make_sc("VD-1-A", delta=30_000.0, price=335_000)
-        larga = _make_project(
-            pid="OPT_LARGA", capex=50_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_grande])],
-            exclusion_group_id="NECESIDAD_OPT",
-        )
-        larga.asset_type = "transformador_potencia"  # TyD: 30 años
-        larga.analysis_horizon_years = self.engine.get_horizon_for_asset(larga)
-        sc_chica = _make_sc("VD-1-A", delta=22_000.0, price=335_000)
-        corta = _make_project(
-            pid="OPT_CORTA", capex=8_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_chica])],
-            exclusion_group_id="NECESIDAD_OPT",
-        )
-        corta.asset_type = "sistema_control_SCADA"  # TyD: 10 años
-        corta.analysis_horizon_years = self.engine.get_horizon_for_asset(corta)
-        periods = [BudgetPeriod(year=2026, budget_COP=100_000_000_000)]
-        result = opt.optimize([larga, corta], periods, base_year=2026)
-
-        ids_seleccionados = {s["project_id"] for s in result.selected}
-        self.assertNotIn(
-            "OPT_LARGA", ids_seleccionados,
-            "La alternativa de mayor VNT crudo pero menor EAV no debía "
-            "llegar a competir por presupuesto en absoluto.",
-        )
-        descartada = next(
-            (p for p in result.postponed if p["project_id"] == "OPT_LARGA"), None
-        )
-        self.assertIsNotNone(
-            descartada,
-            "La descartada por EAV debe quedar visible en postponed, no "
-            "desaparecer en silencio (spec sección 6).",
-        )
-        self.assertIn("EAV", descartada["reason"])
-        self.assertIn("OPT_CORTA", descartada["reason"])
-
-    def test_portfolio_simple_descartada_por_eav_visible_aunque_infactible(self):
-        """Las descartadas por EAV deben reportarse en postponed incluso si
-        el solver resulta infactible (0 de presupuesto) — se conocen ANTES
-        de correr el solver, no dependen de que este tenga éxito."""
-        opt = PortfolioOptimizer(config=self.cfg)
-        sc_grande = _make_sc("VD-1-A", delta=30_000.0, price=335_000)
-        larga = _make_project(
-            pid="INF_LARGA", capex=50_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_grande])],
-            exclusion_group_id="NECESIDAD_INF",
-        )
-        larga.asset_type = "transformador_potencia"
-        larga.analysis_horizon_years = self.engine.get_horizon_for_asset(larga)
-        sc_chica = _make_sc("VD-1-A", delta=22_000.0, price=335_000)
-        corta = _make_project(
-            pid="INF_CORTA", capex=8_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_chica])],
-            exclusion_group_id="NECESIDAD_INF", is_mandatory=True,
-        )
-        corta.asset_type = "sistema_control_SCADA"
-        corta.analysis_horizon_years = self.engine.get_horizon_for_asset(corta)
-        # Presupuesto 0: INF_CORTA (la ganadora por EAV, ahora obligatoria)
-        # no cabe en ningún lado — el solver debe reportar infactible.
-        periods = [BudgetPeriod(year=2026, budget_COP=0.0)]
-        result = opt.optimize([larga, corta], periods, base_year=2026)
-        self.assertEqual(result.solver_status, "INFEASIBLE")
-        descartada = next(
-            (p for p in result.postponed if p["project_id"] == "INF_LARGA"), None
-        )
-        self.assertIsNotNone(
-            descartada,
-            "La descartada por EAV debe seguir visible en postponed aunque "
-            "el solver resulte infactible.",
-        )
-
-    def test_enterprise_usa_preseleccion(self):
-        """Mismo caso que el del optimizador simple, para EnterpriseOptimizer."""
-        opt = EnterpriseOptimizer(config=self.cfg)
-        sc_grande = _make_sc("VD-1-A", delta=30_000.0, price=335_000)
-        larga = _make_project(
-            pid="ENT_LARGA", capex=50_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_grande])],
-            exclusion_group_id="NECESIDAD_ENT",
-        )
-        larga.asset_type = "transformador_potencia"  # TyD: 30 años
-        larga.analysis_horizon_years = self.engine.get_horizon_for_asset(larga)
-        sc_chica = _make_sc("VD-1-A", delta=22_000.0, price=335_000)
-        corta = _make_project(
-            pid="ENT_CORTA", capex=8_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_chica])],
-            exclusion_group_id="NECESIDAD_ENT",
-        )
-        corta.asset_type = "sistema_control_SCADA"  # TyD: 10 años
-        corta.analysis_horizon_years = self.engine.get_horizon_for_asset(corta)
-        periods = [ResourcePeriod(year=2026, budget_COP=100_000_000_000)]
-        result = opt.optimize([larga, corta], periods, base_year=2026)
-
-        ids_seleccionados = {s["project_id"] for s in result.selected}
-        self.assertNotIn(
-            "ENT_LARGA", ids_seleccionados,
-            "La alternativa de mayor VNT crudo pero menor EAV no debía "
-            "llegar a competir por presupuesto en absoluto.",
-        )
-        descartada = next(
-            (p for p in result.postponed if p["project_id"] == "ENT_LARGA"), None
-        )
-        self.assertIsNotNone(
-            descartada,
-            "La descartada por EAV debe quedar visible en postponed, no "
-            "desaparecer en silencio (spec sección 6).",
-        )
-        self.assertIn("EAV", descartada["reason"])
-        self.assertIn("ENT_CORTA", descartada["reason"])
-
-    def test_enterprise_descartada_por_eav_visible_aunque_infactible(self):
-        """Las descartadas por EAV deben reportarse en postponed incluso si
-        el solver resulta infactible — se conocen ANTES de correr el
-        solver, no dependen de que este tenga éxito."""
-        opt = EnterpriseOptimizer(config=self.cfg)
-        sc_grande = _make_sc("VD-1-A", delta=30_000.0, price=335_000)
-        larga = _make_project(
-            pid="ENT_INF_LARGA", capex=50_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_grande])],
-            exclusion_group_id="NECESIDAD_ENT_INF",
-        )
-        larga.asset_type = "transformador_potencia"
-        larga.analysis_horizon_years = self.engine.get_horizon_for_asset(larga)
-        sc_chica = _make_sc("VD-1-A", delta=22_000.0, price=335_000)
-        corta = _make_project(
-            pid="ENT_INF_CORTA", capex=8_000_000_000, exec_year=2026,
-            drivers=[_make_driver("VD-1", [sc_chica])],
-            exclusion_group_id="NECESIDAD_ENT_INF", is_mandatory=True,
-        )
-        corta.asset_type = "sistema_control_SCADA"
-        corta.analysis_horizon_years = self.engine.get_horizon_for_asset(corta)
-        # Solo ENT_INF_CORTA es obligatoria (la ganadora por EAV) — si ambas
-        # lo fueran, _preselect_by_eav lanzaría su propio ValueError de "dos
-        # obligatorias" antes de llegar al solver, que no es el escenario
-        # que esta prueba quiere ejercitar.
-        periods = [ResourcePeriod(year=2026, budget_COP=0.0)]
-        result = opt.optimize([larga, corta], periods, base_year=2026)
-        self.assertEqual(result.solver_status, "INFEASIBLE")
-        descartada = next(
-            (p for p in result.postponed if p["project_id"] == "ENT_INF_LARGA"), None
-        )
-        self.assertIsNotNone(
-            descartada,
-            "La descartada por EAV debe seguir visible en postponed aunque "
-            "el solver resulte infactible.",
-        )
+    def test_descartada_por_protegida_visible_aunque_infactible(self):
+        for cls in (PortfolioOptimizer, EnterpriseOptimizer):
+            projs = list(self._par("INF", is_mandatory=True))
+            periods = _make_periods(years=[2026], budget=0)
+            r = cls(config=self.cfg).optimize(projs, periods, base_year=2026)
+            self.assertEqual(r.solver_status, "INFEASIBLE", cls.__name__)
+            self.assertIn("LIBRE", {x["project_id"] for x in r.postponed}, cls.__name__)
 
 
 class S33_RiskInputCamposComponente(unittest.TestCase):
@@ -5959,6 +5668,662 @@ class S42_RiskGrowthRateTyD_D21(unittest.TestCase):
 
 # ─────────────────────────────────────────────────────────────────────────────
 # RUNNER + INFORME
+class S43_MILPEligeAlternativa_D22(unittest.TestCase):
+    """D-22: las alternativas de una necesidad compiten DENTRO del MILP, con el
+    mismo horizonte de analisis. Ninguna se descarta antes de ver el
+    presupuesto."""
+
+    def setUp(self):
+        self.cfg = _cfg()
+
+    def _alt(self, pid, capex_MM, delta, grupo=None, horizonte=10):
+        return _make_project(
+            pid=pid, capex=capex_MM * 1_000_000, exclusion_group_id=grupo,
+            analysis_horizon_years=horizonte,
+            drivers=[_make_driver("VD-1", [_make_sc("VD-1-A", delta=delta)])])
+
+    def _dos_necesidades(self):
+        return [self._alt("N1_GRANDE", 1000, 2000, "N1"),
+                self._alt("N1_PEQUENA", 400, 1000, "N1"),
+                self._alt("N2_UNICA", 600, 1100)]
+
+    def _correr(self, cls, projects, budget_MM, **kw):
+        periods = _make_periods(years=[2026], budget=budget_MM * 1_000_000)
+        return cls(config=self.cfg).optimize(projects, periods, base_year=2026, **kw)
+
+    def _ids(self, result):
+        return {s["project_id"] for s in result.selected}
+
+    def test_portfolio_elige_la_alternativa_que_cabe(self):
+        r = self._correr(PortfolioOptimizer, self._dos_necesidades()[:2], 500)
+        self.assertEqual(self._ids(r), {"N1_PEQUENA"})
+
+    def test_enterprise_elige_la_alternativa_que_cabe(self):
+        r = self._correr(EnterpriseOptimizer, self._dos_necesidades()[:2], 500)
+        self.assertEqual(self._ids(r), {"N1_PEQUENA"})
+
+    def test_portfolio_combina_necesidades(self):
+        r = self._correr(PortfolioOptimizer, self._dos_necesidades(), 1000)
+        self.assertEqual(self._ids(r), {"N1_PEQUENA", "N2_UNICA"})
+
+    def test_enterprise_combina_necesidades(self):
+        r = self._correr(EnterpriseOptimizer, self._dos_necesidades(), 1000)
+        self.assertEqual(self._ids(r), {"N1_PEQUENA", "N2_UNICA"})
+
+    def test_no_elegida_queda_visible_con_la_ganadora(self):
+        for cls in (PortfolioOptimizer, EnterpriseOptimizer):
+            r = self._correr(cls, self._dos_necesidades()[:2], 500)
+            filas = [x for x in r.postponed if x["project_id"] == "N1_GRANDE"]
+            self.assertEqual(len(filas), 1, cls.__name__)
+            self.assertIn("N1_PEQUENA", filas[0]["reason"], cls.__name__)
+
+    def test_horizontes_distintos_en_un_grupo_fallan(self):
+        for cls in (PortfolioOptimizer, EnterpriseOptimizer):
+            projs = [self._alt("H10", 1000, 2000, "H", horizonte=10),
+                     self._alt("H30", 400, 1000, "H", horizonte=30)]
+            with self.assertRaisesRegex(ValueError, "horizonte", msg=cls.__name__):
+                self._correr(cls, projs, 5000)
+
+    def test_alternativa_completada_cierra_la_necesidad(self):
+        """Si una alternativa ya se ejecuto, la hermana no puede financiarse."""
+        projs = [self._alt("HECHA", 400, 1000, "C"),
+                 self._alt("HERMANA", 1000, 2000, "C")]
+        actuals = [ProjectActual(project_id="HECHA", pct_complete=1.0,
+                                 ac_COP=400_000_000)]
+        r = self._correr(EnterpriseOptimizer, projs, 5000, actuals=actuals)
+        self.assertNotIn("HERMANA", self._ids(r))
+
+    def test_frontera_totex_cuenta_una_alternativa_por_grupo(self):
+        """El TOTEX base no puede sumar dos alternativas excluyentes: se toma
+        la de mayor TOTEX de cada grupo."""
+        projs = [self._alt("CARA", 1000, 1100, "T"),
+                 self._alt("BARATA", 400, 1000, "T"),
+                 self._alt("SOLA", 600, 1100)]
+        r = self._correr(EnterpriseOptimizer, projs, 5000,
+                         compute_totex_frontier=True)
+        base = next(f for f in r.totex_frontier if abs(f["totex_pct"] - 1.0) < 1e-9)
+        self.assertAlmostEqual(base["totex_techo_COP"], 1_600_000_000, delta=1)
+
+
+class S44_ValorResidual_D23(unittest.TestCase):
+    """D-23: si la vida util declarada supera la ventana evaluada, se reconoce
+    el valor residual lineal del CAPEX, traido a valor presente desde el final
+    de la ventana. Los esperados se calculan aqui, sin usar el motor."""
+
+    W = 0.095      # WACC TyD
+    CAPEX = 6_000_000_000
+
+    def setUp(self):
+        self.cfg = _cfg()
+        self.engine = ValueEngine(self.cfg)
+        self.assertAlmostEqual(self.engine._get_wacc("TyD"), self.W)
+
+    def _frac(self, vida, usados):
+        """Fraccion imputada no consumida del CAPEX tras 'usados' anios."""
+        v = 1 + self.W
+        return (1 - v ** -(vida - usados)) / (1 - v ** -vida)
+
+    def _p(self, vida=0, horizonte=10, cy=1, capex_by_year=None, continua=True, **kw):
+        p = _make_project(capex=self.CAPEX, construction_years=cy,
+                          analysis_horizon_years=horizonte,
+                          capex_by_year=capex_by_year,
+                          declared_execution_year=2026 if capex_by_year else 0,
+                          drivers=[_make_driver("VD-1", [_make_sc("VD-1-A", delta=3000.0)])],
+                          **kw)
+        p.asset_life_years = vida
+        p.need_continues = continua if vida > 0 else None
+        return p
+
+    def _delta(self, vida, d=0, **kw):
+        con = self.engine.evaluate(self._p(vida, **kw), deferral_years=d)
+        sin = self.engine.evaluate(self._p(0, **kw), deferral_years=d)
+        return con["net_value_COP"] - sin["net_value_COP"], con
+
+    def test_vida_mayor_que_horizonte_suma_residual_imputado(self):
+        delta, r = self._delta(30)
+        esperado = self.CAPEX * self._frac(30, 10) / (1 + self.W) ** (1 + 10)
+        self.assertAlmostEqual(delta, esperado, delta=1)
+        self.assertAlmostEqual(r["residual_value_pv_COP"], esperado, delta=1)
+
+    def test_vida_no_declarada_o_igual_no_cambia(self):
+        for vida in (0, 10):
+            delta, r = self._delta(vida)
+            self.assertEqual(delta, 0)
+            self.assertEqual(r["residual_value_pv_COP"], 0)
+            self.assertFalse(r["life_shorter_than_horizon"])
+
+    def test_vida_menor_que_horizonte_se_senala(self):
+        _, r = self._delta(6)
+        self.assertTrue(r["life_shorter_than_horizon"])
+
+    def test_vida_negativa_falla(self):
+        with self.assertRaisesRegex(ValueError, "asset_life_years"):
+            self.engine.evaluate(self._p(-1))
+
+    def test_diferido_usa_la_ventana_comun(self):
+        delta, _ = self._delta(30, d=2)
+        capex_nominal = self.CAPEX * 1.04 ** 2
+        esperado = capex_nominal * self._frac(30, 8) / (1 + self.W) ** (2 + 1 + 8)
+        self.assertAlmostEqual(delta, esperado, delta=1)
+
+    def test_perfil_de_capex_por_anio(self):
+        delta, _ = self._delta(30, capex_by_year={2026: 2_000_000_000, 2027: 4_000_000_000})
+        esperado = self.CAPEX * self._frac(30, 10) / (1 + self.W) ** 11
+        self.assertAlmostEqual(delta, esperado, delta=1)
+
+    def test_anio_optimo_aplica_el_mismo_residual(self):
+        con = self.engine.optimal_timing_analysis(self._p(30))["yearly_results"]
+        sin = self.engine.optimal_timing_analysis(self._p(0))["yearly_results"]
+        for t in (0, 2):
+            capex_t = self.CAPEX * 1.04 ** t
+            esperado = capex_t * self._frac(30, 10) / (1 + self.W) ** (t + 1 + 10)
+            self.assertAlmostEqual(
+                con[t]["net_value_COP"] - sin[t]["net_value_COP"], esperado, delta=1)
+
+    def test_banda_de_incertidumbre_escala_el_residual_con_el_capex(self):
+        banda = self.engine.estimate_band(self._p(30))
+        caro = self._p(30)
+        caro.costs.capex_COP = self.CAPEX * (1 + banda["factor_high"])
+        self.assertAlmostEqual(banda["net_value_low_COP"],
+                               self.engine.evaluate(caro)["net_value_COP"], delta=1)
+
+    def test_el_residual_puede_cambiar_la_alternativa_elegida(self):
+        corta = self._p(10, pid="CORTA", exclusion_group_id="V")
+        larga = self._p(40, pid="LARGA", exclusion_group_id="V")
+        r = PortfolioOptimizer(config=self.cfg).optimize(
+            [corta, larga], _make_periods(years=[2026]), base_year=2026)
+        self.assertEqual([s["project_id"] for s in r.selected], ["LARGA"])
+
+    def test_importador_lee_la_vida_util(self):
+        csv_txt = ("id,name,business_unit,capex_total,asset_life_years,need_continues\n"
+                   "V1,Proyecto,TyD,1000000000,35,si\n")
+        projs, _ = PortfolioLoader(self.cfg).from_bytes(csv_txt.encode("utf-8"), "p.csv")
+        self.assertEqual(projs[0].asset_life_years, 35)
+
+    def test_resultado_registra_la_vida_usada(self):
+        self.assertEqual(self.engine.evaluate(self._p(30))["asset_life_years"], 30)
+
+
+class S45_ReposicionYSensibilidad_D24(unittest.TestCase):
+    """D-24: residual imputado por anualidad, declaracion de si la necesidad
+    continua, reposicion en cadena, corte de beneficios en inversiones de una
+    sola vez, renovacion en la curva de falla y sensibilidad."""
+
+    INF = 0.04
+    W, CAPEX = S44_ValorResidual_D23.W, S44_ValorResidual_D23.CAPEX
+    setUp = S44_ValorResidual_D23.setUp
+    _frac = S44_ValorResidual_D23._frac
+    _p = S44_ValorResidual_D23._p
+    _delta = S44_ValorResidual_D23._delta
+
+    def test_necesidad_sin_declarar_falla(self):
+        p = self._p(30); p.need_continues = None
+        with self.assertRaisesRegex(ValueError, "need_continues"):
+            self.engine.evaluate(p)
+
+    def test_sensibilidad_lineal_y_sin_residual(self):
+        r = self.engine.evaluate(self._p(30))
+        sin = self.engine.evaluate(self._p(0))["net_value_COP"]
+        lineal = self.CAPEX * (20 / 30) / (1 + self.W) ** 11
+        self.assertAlmostEqual(r["net_value_linear_residual_COP"], sin + lineal, delta=1)
+        self.assertAlmostEqual(r["net_value_no_residual_COP"], sin, delta=1)
+
+    def test_senala_cuando_el_metodo_cambia_la_decision(self):
+        r = self.engine.evaluate(self._p(30))
+        p = self._p(30)
+        # Costo directo que deja el VNT sin residual apenas negativo
+        p.delta_r_override_COP = -(r["net_value_no_residual_COP"]) - 1_000_000
+        r2 = self.engine.evaluate(p)
+        self.assertLess(r2["net_value_no_residual_COP"], 0)
+        self.assertGreater(r2["net_value_COP"], 0)
+        self.assertTrue(r2["residual_method_changes_decision"])
+
+    def _esperado_cadena(self, capex, inicio, ventana, vida):
+        repos, j, ultimo = 0.0, 1, capex
+        while j * vida < ventana:
+            ultimo = capex * (1 + self.INF) ** (j * vida)
+            repos += ultimo / (1 + self.W) ** (inicio + j * vida)
+            j += 1
+        usados = ventana - (j - 1) * vida
+        res = 0.0
+        if usados < vida:
+            res = ultimo * self._frac(vida, usados) / (1 + self.W) ** (inicio + ventana)
+        return repos, res
+
+    def test_necesidad_continua_cobra_reposiciones(self):
+        delta, r = self._delta(4)
+        repos, res = self._esperado_cadena(self.CAPEX, 1, 10, 4)
+        self.assertAlmostEqual(r["replacement_capex_pv_COP"], repos, delta=1)
+        self.assertAlmostEqual(r["residual_value_pv_COP"], res, delta=1)
+        self.assertAlmostEqual(delta, res - repos, delta=1)
+        self.assertEqual(r["replacements_in_window"], 2)
+
+    def test_multiplo_exacto_no_deja_residual(self):
+        _, r = self._delta(5)
+        self.assertEqual(r["replacements_in_window"], 1)
+        self.assertEqual(r["residual_value_pv_COP"], 0)
+
+    def test_una_sola_vez_corta_beneficios_al_fin_de_la_vida(self):
+        corto = self.engine.evaluate(self._p(6, continua=False, opex_incremental=1e8))
+        ref = self.engine.evaluate(self._p(0, horizonte=6, opex_incremental=1e8))
+        self.assertAlmostEqual(corto["net_value_COP"], ref["net_value_COP"], delta=1)
+        self.assertEqual(corto["replacement_capex_pv_COP"], 0)
+        self.assertEqual(corto["service_years_evaluated"], 6)
+        anualidad = self.W / (1 - (1 + self.W) ** -10)   # horizonte declarado
+        self.assertAlmostEqual(corto["eav_COP"], corto["net_value_COP"] * anualidad, delta=1)
+        self.assertEqual(corto["analysis_horizon_years"], 10)
+
+    def test_una_sola_vez_con_riesgo_precalculado_falla(self):
+        p = self._p(6, continua=False); p.delta_r_override_COP = 1e9
+        with self.assertRaisesRegex(ValueError, "delta_r_override"):
+            self.engine.evaluate(p)
+
+    def test_anio_optimo_cobra_reposiciones(self):
+        con = self.engine.optimal_timing_analysis(self._p(4))["yearly_results"]
+        sin = self.engine.optimal_timing_analysis(self._p(0))["yearly_results"]
+        for t in (0, 2):
+            capex_t = self.CAPEX * (1 + self.INF) ** t
+            repos, res = self._esperado_cadena(capex_t, t + 1, 10, 4)
+            self.assertAlmostEqual(
+                con[t]["net_value_COP"] - sin[t]["net_value_COP"], res - repos, delta=1)
+
+    def test_anio_optimo_corta_la_inversion_de_una_sola_vez(self):
+        corto = self.engine.optimal_timing_analysis(self._p(6, continua=False))["yearly_results"]
+        ref = self.engine.optimal_timing_analysis(self._p(0, horizonte=6))["yearly_results"]
+        for t in (0, 2):
+            self.assertAlmostEqual(corto[t]["net_value_COP"], ref[t]["net_value_COP"], delta=1)
+
+    def test_banda_incluye_las_reposiciones(self):
+        banda = self.engine.estimate_band(self._p(4))
+        caro = self._p(4)
+        caro.costs.capex_COP = self.CAPEX * (1 + banda["factor_high"])
+        self.assertAlmostEqual(banda["net_value_low_COP"],
+                               self.engine.evaluate(caro)["net_value_COP"], delta=1)
+
+    def _riesgo(self, renueva):
+        return RiskInput(baseline_consequence_level=4, baseline_probability_level=4,
+                         residual_consequence_level=4, residual_probability_level=2,
+                         weibull_beta=3.0, weibull_eta=40.0, asset_age_years=35,
+                         renews_asset=renueva)
+
+    def test_activo_renovado_reinicia_la_curva_en_cada_reposicion(self):
+        p = self._p(4, cy=0); p.risk_components = [self._riesgo(True)]
+        obtenido = self.engine.evaluate(p)["delta_r_npv_COP"]
+        cof = self.cfg["risk_matrix"]
+        cof = (cof.get("consequence_levels_by_bu", {}).get("TyD")
+               or cof["consequence_levels"])["4"]["value_COP"]
+        h = lambda edad: min(1.0, (3.0 / 40.0) * (edad / 40.0) ** 2.0)
+        esperado = sum(cof * (h(35 + k) - h((k - 1) % 4 + 1)) / (1 + self.W) ** k
+                       for k in range(1, 11))
+        self.assertAlmostEqual(obtenido, esperado, delta=1)
+
+    def test_sin_declarar_renovacion_el_riesgo_no_cambia(self):
+        p = self._p(0); p.risk_components = [self._riesgo(False)]
+        q = self._p(30); q.risk_components = [self._riesgo(False)]
+        self.assertAlmostEqual(self.engine.evaluate(p)["delta_r_npv_COP"],
+                               self.engine.evaluate(q)["delta_r_npv_COP"], delta=1)
+
+    def test_sensibilidad_a_la_vida_util(self):
+        filas = self.engine.sensitivity_asset_life(self._p(30), [4, 30])
+        self.assertEqual([f["asset_life_years"] for f in filas], [4, 30])
+        self.assertAlmostEqual(filas[0]["net_value_COP"],
+                               self.engine.evaluate(self._p(4))["net_value_COP"], delta=1)
+
+    def test_importador_lee_la_continuidad(self):
+        csv_txt = ("id,name,business_unit,capex_total,vida util,necesidad continua\n"
+                   "V1,Proyecto,TyD,1000000000,35,no\n"
+                   "V2,Proyecto,TyD,1000000000,35,\n")
+        projs, avisos = PortfolioLoader(self.cfg).from_bytes(csv_txt.encode("utf-8"), "p.csv")
+        self.assertIs(projs[0].need_continues, False)
+        self.assertIsNone(projs[1].need_continues)
+        self.assertTrue(any("V2" in a and "need_continues" in a for a in avisos["warnings"]))
+
+
+class S46_ReposicionEnPresupuesto_D25(unittest.TestCase):
+    """D-25: las reposiciones futuras consumen el cupo de la vigencia en que
+    ocurren, en los dos optimizadores y en TOTEX."""
+
+    CAPEX = 6_000_000_000
+    REPOS = 6_000_000_000 * 1.04 ** 4      # L=4, obra 1 -> offset 5 (2031)
+    YEARS = [2026, 2027, 2028, 2029, 2030, 2031]
+
+    def setUp(self):
+        self.cfg = _cfg()
+        self.cfg["replacement_budget_after_plan_COP"] = 1e12   # S47 prueba lo posterior
+
+    def _p(self, pid="A", vida=4, capex=None, mand=True, delta=30000.0):
+        p = _make_project(pid=pid, capex=capex or self.CAPEX, is_mandatory=mand,
+                          drivers=[_make_driver("VD-1", [_make_sc("VD-1-A", delta=delta)])])
+        if getattr(self, "perfil", False) and vida:
+            p.costs.capex_by_year = {2026: p.costs.capex_COP}
+            p.declared_execution_year = 2026
+        p.asset_life_years = vida
+        p.need_continues = True if vida else None
+        return p
+
+    def _sin_escape(self):
+        """Solo para aislar la competencia por cupo: CAPEX en pesos nominales
+        fijos e inflacion negativa, asi la reposicion cuesta menos que la
+        inversion y A no puede aplazarse a 2031."""
+        self.perfil = True
+        self.cfg["capex_inflation_rate"] = -0.04
+        self.REPOS = self.CAPEX * 0.96 ** 4
+
+    def _cupos(self, **cupos):
+        base = {y: 0.0 for y in self.YEARS}
+        base.update({int(k[1:]): v for k, v in cupos.items()})
+        return base
+
+    def _simple(self, projects, cupos):
+        return PortfolioOptimizer(config=self.cfg).optimize(
+            projects, [BudgetPeriod(year=y, budget_COP=b) for y, b in cupos.items()],
+            base_year=2026)
+
+    def _ent(self, projects, cupos, totex=None, **kw):
+        periods = [ResourcePeriod(year=y, budget_COP=b,
+                                  totex_budget_COP=(totex or {}).get(y))
+                   for y, b in cupos.items()]
+        with contextlib.redirect_stdout(io.StringIO()):
+            return EnterpriseOptimizer(config=self.cfg).optimize(
+                projects, periods, base_year=2026, risk_tolerance_level=6, **kw)
+
+    def test_la_evaluacion_entrega_el_calendario_de_reposiciones(self):
+        r = ValueEngine(self.cfg).evaluate(self._p())
+        cal = r["replacement_schedule"]
+        self.assertEqual([x["years_after_start"] for x in cal], [5, 9])
+        self.assertAlmostEqual(cal[0]["capex_COP"], self.REPOS, delta=1)
+
+    def test_simple_sin_cupo_para_reponer_es_infactible(self):
+        r = self._simple([self._p()], self._cupos(y2026=self.CAPEX))
+        self.assertEqual(r.selected, [])
+
+    def test_simple_con_cupo_selecciona_e_informa(self):
+        r = self._simple([self._p()], self._cupos(y2026=self.CAPEX, y2031=self.REPOS + 1))
+        self.assertEqual([(x["project_id"], x["year"]) for x in r.selected], [("A", 2026)])
+        cal = r.selected[0]["replacement_schedule"]
+        self.assertEqual([(x["year"], x["in_plan"]) for x in cal], [(2031, True), (2035, False)])
+
+    def _competencia(self, correr, vida):
+        a = self._p("A", vida)
+        b = self._p("B", 0, capex=1_000_000_000, mand=False)
+        r = correr([a, b], self._cupos(y2026=self.CAPEX, y2031=self.REPOS + 1000))
+        return sorted(x["project_id"] for x in r.selected)
+
+    def test_simple_la_reposicion_compite_con_otro_proyecto(self):
+        self._sin_escape()
+        self.assertEqual(self._competencia(self._simple, 30), ["A", "B"])
+        self.assertEqual(self._competencia(self._simple, 4), ["A"])
+
+    def test_enterprise_sin_cupo_para_reponer_es_infactible(self):
+        r = self._ent([self._p()], self._cupos(y2026=self.CAPEX))
+        self.assertEqual(r.selected, [])
+
+    def test_enterprise_la_reposicion_compite_con_otro_proyecto(self):
+        self._sin_escape()
+        self.assertEqual(self._competencia(self._ent, 30), ["A", "B"])
+        self.assertEqual(self._competencia(self._ent, 4), ["A"])
+
+    def test_enterprise_informa_uso_y_calendario(self):
+        r = self._ent([self._p()], self._cupos(y2026=self.CAPEX, y2031=self.REPOS + 1))
+        self.assertAlmostEqual(r.budget_utilization[2031]["used_COP"], self.REPOS, delta=1)
+        self.assertAlmostEqual(r.budget_utilization[2031]["replacement_COP"], self.REPOS, delta=1)
+        cal = r.selected[0]["replacement_schedule"]
+        self.assertEqual([(x["year"], x["in_plan"]) for x in cal], [(2031, True), (2035, False)])
+
+    def test_totex_incluye_la_reposicion(self):
+        self._sin_escape()
+        cupos = self._cupos(y2026=self.CAPEX, y2031=self.REPOS + 1)
+        r = self._ent([self._p()], cupos, totex={2031: self.REPOS - 1_000_000})
+        self.assertEqual(r.selected, [])
+
+    def test_demanda_de_reposicion_por_anio_para_armar_cupos(self):
+        sin = self._p("X", 4); sin.need_continues = None
+        flujos, errores = epm_core.replacement_demand_by_year(
+            ValueEngine(self.cfg), [self._p("A"), self._p("B", 30), sin], base_year=2026)
+        self.assertEqual(sorted(flujos), [2031, 2035])
+        self.assertAlmostEqual(flujos[2031], self.REPOS, delta=1)
+        self.assertEqual(len(errores), 1)
+        self.assertIn("need_continues", errores[0])
+
+    def test_enterprise_no_oculta_una_declaracion_faltante(self):
+        p = self._p(); p.need_continues = None
+        with self.assertRaisesRegex(ValueError, "need_continues"):
+            self._ent([p], self._cupos(y2026=self.CAPEX))
+
+
+class S47_CupoPosteriorAlPlan_D26(unittest.TestCase):
+    """D-26: las reposiciones posteriores al plan tienen cupo (continuidad del
+    promedio de las vigencias, o el declarado); la inversion aplazada pide su
+    precio inflado y la utilizacion sigue el mismo calendario que el cupo."""
+
+    CAPEX = S46_ReposicionEnPresupuesto_D25.CAPEX
+    REPOS = S46_ReposicionEnPresupuesto_D25.REPOS
+    YEARS = S46_ReposicionEnPresupuesto_D25.YEARS
+    _p = S46_ReposicionEnPresupuesto_D25._p
+    _cupos = S46_ReposicionEnPresupuesto_D25._cupos
+    _simple = S46_ReposicionEnPresupuesto_D25._simple
+    _ent = S46_ReposicionEnPresupuesto_D25._ent
+
+    def setUp(self):
+        self.cfg = _cfg()
+
+    def test_aplazar_ya_no_deja_la_reposicion_sin_cupo(self):
+        for correr in (self._simple, self._ent):
+            r = correr([self._p()], self._cupos(y2026=self.CAPEX, y2031=self.CAPEX * 1.3))
+            self.assertEqual(r.selected, [])
+
+    def test_continuidad_del_promedio_e_informe(self):
+        cupos = {y: 10_000_000_000.0 for y in self.YEARS}
+        for correr in (self._simple, self._ent):
+            r = correr([self._p()], cupos)
+            self.assertEqual([x["year"] for x in r.selected], [2026])
+            u = r.post_plan_utilization[2035]
+            self.assertAlmostEqual(u["available_COP"], 10_000_000_000.0, delta=1)
+            self.assertAlmostEqual(u["used_COP"], self.CAPEX * 1.04 ** 8, delta=1)
+
+    def test_el_cupo_declarado_manda(self):
+        cupos = {y: 10_000_000_000.0 for y in self.YEARS}
+        for correr in (self._simple, self._ent):
+            self.cfg["replacement_budget_after_plan_COP"] = 100_000_000.0
+            r = correr([self._p(mand=False)], cupos)
+            self.assertEqual(r.selected, [])
+
+    def test_las_reposiciones_posteriores_se_suman_entre_proyectos(self):
+        self.cfg["replacement_budget_after_plan_COP"] = 10_000_000_000.0
+        for correr in (self._simple, self._ent):
+            r = correr([self._p("A", mand=False), self._p("B", mand=False)],
+                       {2026: 100_000_000_000.0})
+            self.assertEqual(len(r.selected), 1)
+
+    def test_la_inversion_aplazada_pide_su_precio_inflado(self):
+        for correr in (self._simple, self._ent):
+            p = self._p("C", 0, capex=1_000_000_000)
+            self.assertEqual(correr([p], {2026: 0.0, 2027: 1_000_000_000.0}).selected, [])
+            r = correr([p], {2026: 0.0, 2027: 1_040_000_000.0})
+            self.assertEqual([x["year"] for x in r.selected], [2027])
+
+    def test_lo_comprometido_no_se_infla(self):
+        p = self._p("C", 0, capex=1_000_000_000, mand=False)
+        p.is_committed = True; p.committed_year = 2027
+        r = self._ent([p], {2026: 0.0, 2027: 1_000_000_000.0})
+        self.assertEqual([x["year"] for x in r.selected], [2027])
+
+    def test_la_utilizacion_sigue_los_anios_de_obra(self):
+        p = self._p("C", 0, capex=1_000_000_000)
+        p.construction_years = 2
+        r = self._ent([p], {2026: 500_000_000.0, 2027: 500_000_000.0})
+        self.assertEqual([round(r.budget_utilization[y]["used_COP"]) for y in (2026, 2027)],
+                         [500_000_000, 500_000_000])
+
+
+class S48_CierreCupoYCifrasNominales_D27(unittest.TestCase):
+    """D-27: la inversion inicial que pasa del plan tiene cupo; el CAPEX
+    reportado y el piso por negocio usan el precio del anio de arranque."""
+
+    CAPEX = S46_ReposicionEnPresupuesto_D25.CAPEX
+    _p = S46_ReposicionEnPresupuesto_D25._p
+    _simple = S46_ReposicionEnPresupuesto_D25._simple
+    _ent = S46_ReposicionEnPresupuesto_D25._ent
+
+    def setUp(self):
+        self.cfg = _cfg()
+
+    def _obra(self, capex=3_000_000_000, cy=3, perfil=None, mand=False):
+        p = self._p("C", 0, capex=capex, mand=mand)
+        p.construction_years = cy
+        if perfil:
+            p.costs.capex_by_year = perfil
+            p.declared_execution_year = 2026
+        return p
+
+    def test_obra_que_pasa_del_plan_tiene_cupo(self):
+        for correr in (self._simple, self._ent):
+            self.cfg["replacement_budget_after_plan_COP"] = 0.0
+            self.assertEqual(correr([self._obra()], {2026: 1_000_000_000.0}).selected, [])
+            self.cfg["replacement_budget_after_plan_COP"] = 1_000_000_000.0
+            r = correr([self._obra()], {2026: 1_000_000_000.0})
+            self.assertEqual(len(r.selected), 1)
+            self.assertEqual({y: round(u["used_COP"]) for y, u in r.post_plan_utilization.items()},
+                             {2027: 1_000_000_000, 2028: 1_000_000_000})
+
+    def test_perfil_que_pasa_del_plan_tiene_cupo(self):
+        perfil = {2026: 400_000_000, 2028: 600_000_000}
+        for correr in (self._simple, self._ent):
+            for cupo, n in ((500_000_000.0, 0), (600_000_000.0, 1)):
+                self.cfg["replacement_budget_after_plan_COP"] = cupo
+                r = correr([self._obra(cy=1, perfil=dict(perfil))], {2026: 400_000_000.0})
+                self.assertEqual(len(r.selected), n, (correr.__name__, cupo))
+
+    def test_capex_reportado_es_el_del_anio_de_arranque(self):
+        for correr in (self._simple, self._ent):
+            p = self._obra(capex=1_000_000_000, cy=1, mand=True)
+            r = correr([p], {2026: 0.0, 2027: 1_040_000_000.0})
+            self.assertAlmostEqual(r.selected[0]["capex_COP"], 1_040_000_000, delta=1)
+            self.assertAlmostEqual(r.total_capex, 1_040_000_000, delta=1)
+
+    def test_piso_por_negocio_usa_el_mismo_precio(self):
+        p = self._obra(capex=1_000_000_000, cy=1)
+        r = self._ent([p], {2026: 0.0, 2027: 1_040_000_000.0},
+                      pisos_inversion_COP={"TyD": 1_040_000_000.0})
+        self.assertEqual([x["year"] for x in r.selected], [2027])
+
+    def test_piso_por_negocio_cuenta_los_perfiles_por_anio(self):
+        p = self._obra(capex=0, cy=1, perfil={2026: 1_000_000_000})
+        p.costs.capex_COP = 0
+        r = self._ent([p], {2026: 1_000_000_000.0},
+                      pisos_inversion_COP={"TyD": 500_000_000.0})
+        self.assertEqual(len(r.selected), 1)
+
+
+class S49_ObraEnCursoPideSuSaldo_D28(unittest.TestCase):
+    """D-28: una obra en curso consume en cada vigencia su saldo por ejecutar
+    (ETC), aunque haya arrancado antes del plan. CAPEX 1.000, avance 50 %.
+    Gastado 500: ganado 500 (D-29), CPI 1 -> ETC 500."""
+
+    _p = S46_ReposicionEnPresupuesto_D25._p
+    _ent = S46_ReposicionEnPresupuesto_D25._ent
+    CAPEX = S46_ReposicionEnPresupuesto_D25.CAPEX
+
+    def setUp(self):
+        self.cfg = _cfg()
+
+    def _wip(self, exec_year=2026, cy=2, ac=500_000_000):
+        p = self._p("WIP", 0, capex=1_000_000_000, mand=False)
+        p.execution_year = p.optimal_year = exec_year
+        p.construction_years = cy
+        return p, [ProjectActual(project_id="WIP", pct_complete=0.5, ac_COP=ac)]
+
+    def _usado(self, r, *years):
+        return [round(r.budget_utilization[y]["used_COP"] / 1e6) for y in years]
+
+    def test_en_curso_pide_el_saldo_y_no_el_capex_completo(self):
+        p, act = self._wip()
+        r = self._ent([p], {2026: 300_000_000.0, 2027: 300_000_000.0}, actuals=act)
+        self.assertEqual([x["project_id"] for x in r.selected], ["WIP"])
+        self.assertEqual(self._usado(r, 2026, 2027), [250, 250])
+
+    def test_iniciada_antes_del_plan_tambien_consume_cupo(self):
+        for cupo, entra in ((800_000_000.0, False), (900_000_000.0, True)):
+            p, act = self._wip(exec_year=2025)
+            nuevo = self._p("N", 0, capex=400_000_000, mand=False)
+            r = self._ent([p, nuevo], {2026: cupo}, actuals=act)
+            self.assertEqual("N" in [x["project_id"] for x in r.selected], entra, cupo)
+            self.assertEqual(self._usado(r, 2026), [900 if entra else 500])
+
+    def test_obra_atrasada_carga_el_saldo_en_la_primera_vigencia(self):
+        p, act = self._wip(exec_year=2023, cy=1)
+        r = self._ent([p], {2026: 900_000_000.0, 2027: 900_000_000.0}, actuals=act)
+        self.assertEqual(self._usado(r, 2026, 2027), [500, 0])
+
+    def test_saldo_mayor_que_el_cupo_es_infactible(self):
+        p, act = self._wip(exec_year=2025)
+        r = self._ent([p], {2026: 400_000_000.0}, actuals=act)
+        self.assertNotEqual(r.solver_status, "OPTIMAL")
+
+    def test_totex_usa_el_saldo(self):
+        p, act = self._wip()
+        r = self._ent([p], {2026: 300_000_000.0, 2027: 300_000_000.0},
+                      totex={2026: 300_000_000.0, 2027: 300_000_000.0}, actuals=act)
+        self.assertEqual([x["project_id"] for x in r.selected], ["WIP"])
+
+
+class S50_ValorGanadoSobrePresupuesto_D29(unittest.TestCase):
+    """D-29: valor ganado = presupuesto total x avance fisico; el presupuesto y
+    el valor planificado salen del perfil por anio cuando existe."""
+
+    def _p(self, capex=1_000_000_000, cy=2, perfil=None, exec_year=2026, declared=2026):
+        p = _make_project(pid="WIP", capex=capex, construction_years=cy,
+                          exec_year=exec_year, capex_by_year=perfil,
+                          declared_execution_year=declared if perfil else 0)
+        return p
+
+    def _evm(self, p, pct=0.5, ac=500_000_000, corte=2026, **kw):
+        return EVMEngine.compute(p, ProjectActual(project_id="WIP", pct_complete=pct,
+                                                  ac_COP=ac, **kw), corte)
+
+    def test_obra_en_plan_da_indices_uno(self):
+        r = self._evm(self._p())
+        self.assertAlmostEqual(r.ev_COP, 500_000_000, delta=1)
+        self.assertAlmostEqual(r.spi, 1.0)
+        self.assertAlmostEqual(r.cpi, 1.0)
+        self.assertAlmostEqual(r.etc_COP, 500_000_000, delta=1)
+        self.assertEqual(r.health, "VERDE")
+
+    def test_atraso_y_sobrecosto(self):
+        r = self._evm(self._p(), pct=0.4, ac=500_000_000)
+        self.assertAlmostEqual(r.spi, 0.8)
+        self.assertAlmostEqual(r.cpi, 0.8)
+        self.assertAlmostEqual(r.etc_COP, 600_000_000 / 0.8, delta=1)
+
+    def test_el_valor_declarado_manda(self):
+        r = self._evm(self._p(), ev_COP=300_000_000)
+        self.assertAlmostEqual(r.ev_COP, 300_000_000, delta=1)
+
+    def test_perfil_por_anio_define_presupuesto_y_plan(self):
+        p = self._p(capex=0, cy=1, perfil={2026: 200_000_000, 2027: 800_000_000})
+        r = self._evm(p, pct=0.2, ac=200_000_000)
+        self.assertAlmostEqual(r.pv_COP, 200_000_000, delta=1)
+        self.assertAlmostEqual(r.ev_COP, 200_000_000, delta=1)
+        self.assertAlmostEqual(r.etc_COP, 800_000_000, delta=1)
+
+    def test_perfil_reanclado_al_arranque_real(self):
+        p = self._p(capex=0, cy=1, perfil={2026: 200_000_000, 2027: 800_000_000},
+                    exec_year=2025, declared=2026)
+        self.assertAlmostEqual(self._evm(p, corte=2025).pv_COP, 200_000_000, delta=1)
+        self.assertAlmostEqual(self._evm(p, corte=2026).pv_COP, 1_000_000_000, delta=1)
+
+    def test_optimizador_reparte_el_saldo_hasta_el_fin_del_perfil(self):
+        p = self._p(capex=0, cy=1, perfil={2026: 200_000_000, 2027: 800_000_000})
+        act = [ProjectActual(project_id="WIP", pct_complete=0.2, ac_COP=200_000_000)]
+        periods = [ResourcePeriod(year=y, budget_COP=500_000_000) for y in (2026, 2027)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = EnterpriseOptimizer(config=_cfg()).optimize(
+                [p], periods, base_year=2026, risk_tolerance_level=6, actuals=act)
+        self.assertEqual([round(r.budget_utilization[y]["used_COP"] / 1e6) for y in (2026, 2027)],
+                         [400, 400])
+        self.assertAlmostEqual(r.actuals_summary["budget_variance_COP"], 0, delta=1)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _build_report(results: unittest.TestResult, elapsed: float) -> str:

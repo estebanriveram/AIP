@@ -1706,6 +1706,289 @@ descriptiva (no rompían la suite, pero quedaban engañosos). Suite: 336 →
 
 ---
 
+### D-22 · Las alternativas compiten dentro del MILP — reemplaza la preselección por EAV de D-10
+
+**Causa raíz (reproducida el 2026-12-03).** `_preselect_by_eav` dejaba una sola
+alternativa por `exclusion_group_id` antes de optimizar, sin ver el presupuesto.
+Caso sintético, una vigencia, horizonte de 10 años en todas (VNT en MM COP):
+N1 grande CAPEX 1.000 / VNT 2.842; N1 pequeña 400 / 1.521; N2 única 600 / 1.513.
+
+| Presupuesto | Antes | Después |
+|---|---|---|
+| 500 (solo N1) | nada: 0 | N1 pequeña: 1.521 |
+| 1.000 | N1 grande: 2.842 | N1 pequeña + N2: 3.034 |
+
+Los dos optimizadores reportaban `OPTIMAL` en ambos casos.
+
+**Corrección (decisión del usuario: mismo horizonte y que el MILP elija).**
+`_resolve_exclusion_groups()` reemplaza a la preselección:
+- Todas las alternativas de un grupo deben declarar el mismo
+  `analysis_horizon_years`; si no, `ValueError`.
+- Todas llegan al MILP; la exclusión de grupo (R3d / Restricción 5) vuelve a
+  ejercitarse.
+- Solo una alternativa protegida (no discrecional, comprometida o ya iniciada
+  según actuals) desplaza a sus hermanas. Dos protegidas: `ValueError`.
+- La no elegida queda en `postponed` nombrando a la seleccionada.
+- La frontera TOTEX toma como base solo la alternativa de mayor TOTEX de cada grupo.
+- De paso: una alternativa completada ya no deja financiar a su hermana.
+
+**Pruebas.** S43 (8 pruebas): las 8 fallaban antes del cambio. S32 se reescribió
+(de preselección a reglas de protegidas, 6 pruebas); se retiraron las que fijaban
+el comportamiento anterior. Suite: 343/343. Simulaciones: 102/103, igual que antes
+del cambio (S1.1 ya fallaba). No se corrió campaña de mutación.
+
+**Lo que sigue abierto:**
+- Vidas útiles distintas dentro del horizonte común: el motor no modela valor
+  residual ni reposición en cadena de forma explícita. Hay que definir la regla.
+- El EAV se sigue calculando y reportando, pero no decide entre alternativas.
+- Portafolios guardados con horizontes distintos dentro de un grupo ahora fallan
+  al optimizar, con el detalle de cada horizonte.
+- Efecto sobre un portafolio real: sin medir. En los xlsx legibles de la carpeta
+  no se halló columna de grupo de exclusión (revisadas las primeras 8 filas).
+- El flujo del asistente (wizard) en la aplicación no se probó.
+
+**Cerrado después (2026-12-03):**
+- Pantalla del optimizador probada con `streamlit.testing.AppTest` sobre una copia:
+  modo global y local eligen la alternativa que cabe; horizontes distintos muestran
+  el error con su detalle.
+- S1.1 de las simulaciones: exigía VNT > 0, que solo se cumplía con la tasa TyD de
+  15 % retirada en D-21 (con 15 %: VNT 29.379 MM; con 5,5 %: −822 MM). Ahora verifica
+  coherencia de signo entre VNT, VEI y EAV. Simulaciones: 103/103.
+- Propuesta de solución: copia `PS AIP ajustado v2 (D-22).docx` con la regla de
+  alternativas, tiempos de 5/15 min del Cuestionario 2 (pendientes de validación de
+  TI) y sin «Copperleaf C55» como referencia. El original no se modificó.
+
+---
+
+### D-23 · Valor residual cuando la vida útil supera el horizonte común
+
+**Motivo.** D-22 exige el mismo horizonte dentro de cada necesidad, y el motor no
+reconocía la vida que le queda a un activo al final de esa ventana. Decisión del
+usuario (2026-12-03): valor residual.
+
+**Regla.** `ProjectInput.asset_life_years` (nuevo, 0 = no declarada).
+`VR_vp = CAPEX × (L − H) / L / (1+WACC)^n`, con H = años en servicio dentro de la
+ventana y n = diferimiento + obra + H. Depreciación lineal; el CAPEX es el
+nominal del desembolso, sin inflarlo hasta el final de la ventana. Se suma al VNT.
+Se aplica en `evaluate()`, en el año óptimo y en la banda de incertidumbre.
+El importador lee la columna `asset_life_years` / «vida útil» y el asistente de la
+aplicación tiene un campo por alternativa.
+
+**Ejemplo de magnitud.** CAPEX 6.000 MM, L=30, H=10, obra 1 año, WACC 9,5 %:
+residual de 1.474 MM en valor presente.
+
+**Pruebas.** S44 (11 pruebas). En la corrida previa a implementar fallaron 10; la de
+la banda de incertidumbre pasaba porque sin residual la identidad ya se cumplía.
+Dos de esas fallas tenían además un error de la propia prueba (nombre de una clave
+y columna del CSV), corregido sin volver a verlas fallar antes de implementar. Suite 354/354;
+simulaciones 103/103. Sin campaña de mutación.
+
+**Lo que sigue abierto:**
+- Vida menor que el horizonte (0 < L < H): el motor solo lo señala
+  (`life_shorter_than_horizon`); sigue contando beneficios hasta H sin cobrar
+  reposición. Falta decidir la regla.
+- La depreciación lineal es un supuesto; no está validada con Finanzas.
+- Sin vida declarada no hay residual: los portafolios existentes no cambian.
+- La vida útil no se toma de `asset_horizons_by_bu`; se declara.
+- El campo del asistente no se probó recorriendo el flujo completo.
+
+---
+
+### D-24 · Vidas útiles distintas: residual imputado, reposición y sensibilidad
+
+**Motivo.** El residual lineal de D-23 carga al horizonte más que la parte
+anualizada del activo (penaliza vidas largas), y con vida menor que el horizonte
+se contaban beneficios sin cobrar reposición. Decisión del usuario (2026-12-03):
+implementar todo lo posible. **Reemplaza la fórmula de D-23.**
+
+**Reglas.**
+- `need_continues` obligatorio si `asset_life_years > 0` (sin valor por defecto).
+- Residual imputado: `P × (A/P,i,L) × (P/A,i,L−m)`, m = años usados del último
+  activo, descontado desde el final de la ventana.
+- Necesidad que continúa: reposición cada L años a `P × (1+capex_inflation_rate)^(j·L)`,
+  descontada desde el año en que ocurre (`replacement_capex_pv_COP`, se resta).
+- Una sola vez con L < ventana: beneficios, ΔR, OPEX y base mensual del CoD se
+  cortan en L; el EAV conserva el horizonte declarado. Con
+  `delta_r_override_COP` falla: un total ya calculado no se puede recortar.
+- `RiskInput.renews_asset` (declarado, False por defecto): en Weibull la tasa con
+  proyecto es la de un activo nuevo y vuelve a cero en cada reposición. Sustituye
+  ahí la proporción entre probabilidades base y residual; la consecuencia residual
+  se mantiene.
+- Sensibilidad: `net_value_linear_residual_COP`, `net_value_no_residual_COP`,
+  `residual_method_changes_decision` y `sensitivity_asset_life(proyecto, vidas)`
+  (las vidas las elige el analista).
+- Importador: columnas «necesidad continua» y «renueva activo». Asistente: selector
+  de continuidad (bloquea si falta), casilla de activo nuevo y resumen de sensibilidad.
+
+**Ejemplo.** CAPEX 6.000 MM, L=30, H=10, obra 1 año, 9,5 %: residual imputado
+1.981 MM en valor presente (lineal: 1.474 MM).
+
+**Pruebas.** S45 (14 pruebas) y S44 actualizada a las reglas nuevas; antes de
+implementar, 17 fallos o errores en la suite. Una prueba del importador tenía un
+error propio (leía mal los avisos), corregido después. Suite 368/368;
+simulaciones 103/103. `evaluate()` y año óptimo en t=0 coinciden en 7 casos de
+control. Asistente recorrido con AppTest en copia aislada: dos alternativas
+agregadas sin excepciones. Sin campaña de mutación.
+
+**Lo que sigue abierto:**
+- La reposición futura se cobra en el VNT pero **no entra en las restricciones de
+  presupuesto** del MILP.
+- Supuestos: servicio uniforme, WACC como tasa de la anualidad, misma tecnología,
+  reposición a vida fija (no se optimiza su fecha; Regnier et al. 2004 muestra que
+  vidas constantes pueden ser subóptimas), una sola tasa de inflación de obra.
+- OPEX incremental no cambia con las reposiciones.
+- La sensibilidad es por alternativa; no se recalcula la selección del portafolio
+  con cada método.
+- El resumen de sensibilidad se ve en el asistente, no en las pantallas de portafolio.
+- Sin validación de Finanzas ni medición sobre un portafolio real.
+- Falta confirmar la fórmula imputada en un libro de ingeniería económica (Sullivan).
+
+---
+
+### D-25 · Las reposiciones futuras consumen presupuesto
+
+**Motivo.** D-24 cobraba la reposición en el VNT pero ningún cupo la veía.
+Decisión del usuario (2026-12-03): que compita en el año en que ocurre.
+
+**Causas relacionadas halladas al implementar.**
+- `EnterpriseOptimizer` convertía cualquier fallo de `evaluate()` en una
+  penalización, así que una declaración faltante de D-24 quedaba oculta. Ahora se
+  valida antes y se lanza el error.
+- La aplicación arma el cupo anual como porcentaje del CAPEX inicial solicitado:
+  los años que solo tenían reposiciones quedaban en cupo cero.
+
+**Regla.** `evaluate()` entrega `replacement_schedule`. La reposición entra en la
+vigencia calendario en que ocurre (un solo año, en pesos nominales) en el
+presupuesto de ambos optimizadores y en TOTEX. La utilización la incluye
+(`replacement_COP`) y cada seleccionado la lista con `in_plan`. La aplicación la
+suma a la base de cada cupo (`replacement_demand_by_year`) y la muestra.
+
+**Pruebas.** S46 (11 pruebas). Las 10 primeras fallaban contra el motor anterior;
+la de demanda por año falló por función inexistente. Dos pruebas propias estaban
+mal diseñadas (permitían aplazar la inversión) y se corrigieron; faltaba además un
+import en la suite. Suite 379/379; simulaciones 103/103. Aplicación probada con
+AppTest en copia aislada. Sin campaña de mutación.
+
+**Lo que sigue abierto:**
+- **Escape por fin de plan:** el optimizador puede aplazar la inversión para que la
+  reposición caiga después de la última vigencia, donde no hay cupo que la limite
+  (fijado como límite conocido en S46).
+- El cupo restringe la inversión inicial sin inflarla por diferimiento, mientras la
+  reposición sí va inflada (inconsistencia previa).
+- La utilización reportada de la inversión inicial muestra solo el año de arranque,
+  no el reparto por años de obra (previo).
+- La base de cupos de la aplicación suma todas las alternativas de un grupo (previo)
+  y ahora también sus reposiciones.
+- R7 (piso de inversión por negocio) no cuenta reposiciones.
+
+---
+
+### D-26 · Cupo después del plan y consistencia entre cupo y evaluación
+
+**Motivo.** D-25 dejó un escape: aplazar una inversión sacaba su reposición del
+plan, donde no había cupo. El usuario pidió solución, no alerta.
+
+**Reglas.**
+- Cada año posterior al plan con reposiciones tiene cupo:
+  `replacement_budget_after_plan_COP` si se declara; si no, **el promedio anual de
+  los cupos de las vigencias** (supuesto de continuidad, no es un dato de EPM).
+  Se reporta en `post_plan_utilization`. La aplicación tiene el campo.
+- La inversión inicial aplazada pide en el cupo y en TOTEX su precio inflado, el
+  mismo de `evaluate()`. No se inflan los perfiles por año, el gasto comprometido
+  ni las obras en curso.
+- La utilización por vigencia sigue el mismo calendario que el cupo (años de obra).
+
+**Pruebas.** S47 (7 pruebas; 6 fallaban contra el motor anterior, la de gasto
+comprometido es guarda). Se retiró de S46 la prueba que fijaba el escape y se
+cambió la forma de aislar tres pruebas. Suite 385/385; simulaciones 103/103.
+Aplicación probada con AppTest en copia aislada. Sin campaña de mutación.
+
+**Cambia resultados:** un plan que aplazaba inversiones ahora exige más cupo.
+
+**Lo que sigue abierto:**
+- El cupo posterior es un supuesto: en esos años no compiten proyectos nuevos,
+  así que es holgado; falta que Finanzas declare el valor.
+- La inversión inicial que se derrama después de la última vigencia (obra o perfil
+  largos) sigue sin cupo.
+- R7 y el CAPEX total reportado usan pesos sin inflar.
+
+---
+
+### D-27 · Cierre del gasto posterior al plan y cifras al precio del año de arranque
+
+**Motivo.** Quedaban abiertos en D-26: inversión inicial que pasa del plan sin
+cupo, y R7 y CAPEX reportado sin inflación. El usuario pidió cerrar todo.
+
+**Reglas.**
+- La parte de la inversión inicial (obra o perfil por año) posterior a la última
+  vigencia comparte el cupo posterior con las reposiciones.
+- `capex_COP` de cada seleccionado, `total_capex`, el gasto comprometido y el piso
+  R7 usan el precio del año de arranque; `vei` = VNT / esa cifra.
+- R7 cuenta el total del perfil por año (antes contaba cero en esos proyectos:
+  defecto previo).
+
+**Pruebas.** S48 (5 pruebas; las 5 fallaban antes, una primero por un error de la
+propia prueba y, corregido, por el motor). Suite 390/390; simulaciones 103/103.
+Casos del optimizador en la aplicación sin cambios. Sin campaña de mutación.
+
+**Lo que sigue abierto:**
+- En obras en curso, el cupo anual (R1) pide el CAPEX completo mientras la
+  utilización muestra el ETC (inconsistencia previa).
+- El cupo posterior sigue siendo un supuesto hasta que Finanzas declare el valor.
+- Validación de Finanzas y portafolio piloto.
+
+---
+
+### D-28 · La obra en curso consume su saldo en cada vigencia
+
+**Causa raíz.** R1 y R12 pedían el CAPEX completo, no el ETC; y una obra iniciada
+antes del plan quedaba con x = 0, así que **su saldo no consumía ningún cupo**.
+
+**Regla.** El ETC es un consumo fijo de cada vigencia en cupo, TOTEX y
+utilización. Obra atrasada (sin años restantes): el saldo va a la primera vigencia.
+Un saldo mayor que el cupo deja el modelo infactible.
+
+**Pruebas.** S49 (5 pruebas, las 5 fallan contra el motor anterior). Dos tenían
+cifras mal calculadas por mí y se corrigieron. Suite 395/395; simulaciones
+103/103. Sin campaña de mutación.
+
+**Lo que sigue abierto:**
+- `EVMEngine` calcula por defecto el valor ganado como PV × avance. La definición
+  habitual de EVM es presupuesto total (BAC) × avance físico. **No se cambió**:
+  afecta el ETC y por tanto el cupo; requiere decisión.
+- R9 sigue reportando como no seleccionada la obra iniciada antes del plan.
+- TOTEX de una obra iniciada antes del plan no suma su OPEX.
+
+---
+
+### D-29 · Valor ganado sobre el presupuesto total
+
+**Causa raíz.** `EVMEngine` calculaba EV = PV × avance, así que SPI era igual al
+avance cuando no se declaraba `ev_COP`. Además usaba solo `capex_COP`, que puede
+ser cero en proyectos con perfil por año. Decisión del usuario (2026-12-03).
+
+**Regla.** EV = presupuesto total × avance físico (`ev_COP` declarado manda).
+Presupuesto y PV salen del perfil por año cuando existe, reanclado al año de
+ejecución. Fin de obra del perfil para repartir el ETC. Resumen de ejecución con
+el mismo presupuesto. ETC = (presupuesto − EV) / CPI, sin cambio.
+
+**Referencias** (resultados de búsqueda, documentos no leídos completos): PMI,
+*earned value analysis*; DOE EE. UU., *Snippet 6.1*.
+
+**Ejemplo.** 1.000 MM, 2 años, 50 % al cierre del primero, 500 gastados:
+antes SPI 0,50, CPI 0,50, ETC 1.500; ahora 1,00, 1,00 y 500.
+
+**Pruebas.** S50 (6 pruebas; 5 fallaban antes, la del valor declarado es guarda).
+S49 se actualizó a las cifras nuevas. Suite 401/401; simulaciones 103/103.
+
+**Lo que sigue abierto:**
+- ETC supone que el rendimiento de costo actual se repite; no hay campo para que
+  el interventor declare su propio saldo.
+- El ETC se reparte en partes iguales, no según el perfil restante.
+- Comparar con el seguimiento real de dos o tres obras antes de decidir con esto.
+
+---
+
 ## Cobertura de la suite
 
 | Grupo | Qué vigila | Mutantes probados | Muertos |
@@ -1721,7 +2004,7 @@ descriptiva (no rompían la suite, pero quedaban engañosos). Suite: 336 →
 | S29 | Proporcionalidad y métricas — EAV, VEI, VEI_EAV, matriz de riesgo, persona-mes | 11 | 11 |
 | S30 | Año óptimo — CAPEX a valor presente, rezago de obra una sola vez, coherencia entre las dos puertas | 8 | 8 |
 | S31 | Perfil de CAPEX por año — valoración vía `deferral_years`, reanclaje bajo escaneo, R1/R12/reporte de `EnterpriseOptimizer`, matriz relativa y reporte de `PortfolioOptimizer` (primera cobertura de ese optimizador) | 12 | 12 |
-| S32 | Preselección por EAV — gana la alternativa de mayor Valor Anual Equivalente dentro de cada grupo de exclusión, salvo obligatoriedad, en ambos optimizadores, visible aunque el solver falle | 6 | 6 |
+| S32 | Preselección por EAV — gana la alternativa de mayor Valor Anual Equivalente dentro de cada grupo de exclusión, salvo obligatoriedad, en ambos optimizadores, visible aunque el solver falle (**retirada en D-22**; el grupo se reescribió y estas cifras de mutación son de la versión anterior) | 6 | 6 |
 
 La disciplina es la misma en los once grupos: **no basta con probar que el
 código no falla, hay que reproducir el valor con un cálculo independiente**.

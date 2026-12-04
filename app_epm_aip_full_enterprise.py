@@ -42,6 +42,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from epm_core import (
+    replacement_demand_by_year,
     ValueEngine, EnterpriseOptimizer, AssetDegradationEngine,
     SnapshotStore, DependencyEngine, DependencyError, PortfolioLoader,
     ResourcePeriod, EnterprisePortfolioResult,
@@ -5760,6 +5761,30 @@ padding:12px 16px;margin-top:6px;">
                            if _d_asset_type else _at_default_h)
                 st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
                 st.caption(f"Horizonte: **{_h_used} años**")
+            _d_life = int(st.number_input(
+                "Vida útil del activo (años) — 0 = no declarada",
+                min_value=0, max_value=150, step=1,
+                value=int(st.session_state.get(f"w_alt_{_letter}_life", 0)),
+                key=f"wi_alt_{_letter}_life_inp",
+                help="Con vida declarada se reconoce el valor residual imputado y, "
+                     "si la necesidad continúa, las reposiciones dentro del horizonte."))
+            _d_need = None
+            if _d_life > 0:
+                _need_opts = ["— Sin declarar —", "La necesidad continúa", "Es de una sola vez"]
+                _need_prev = st.session_state.get(f"w_alt_{_letter}_need")
+                _need_sel = st.selectbox(
+                    "Cuando termine la vida útil del activo…", _need_opts,
+                    index={True: 1, False: 2}.get(_need_prev, 0),
+                    key=f"wi_alt_{_letter}_need_inp")
+                _d_need = {_need_opts[1]: True, _need_opts[2]: False}.get(_need_sel)
+                if _d_need is None:
+                    _residuals_ok = False
+                    st.warning("Falta declarar si la necesidad continúa — sin valor por defecto.")
+            _d_renews = st.checkbox(
+                "La alternativa deja un activo nuevo (la curva de falla empieza en cero)",
+                value=bool(st.session_state.get(f"w_alt_{_letter}_renews", False)),
+                key=f"wi_alt_{_letter}_renews_inp",
+                help="Solo tiene efecto en componentes con curva Weibull.")
 
             # Safe defaults para variables asset_aware (definidas en Bloque 3)
             # Evita NameError si el bloque no se ejecutó aún (ej: RULE_BASED)
@@ -7283,6 +7308,8 @@ padding:12px 16px;margin-top:6px;">
                         # ── D-Task18: componentes adicionales (índice 1+) declarados
                         # con la sección simplificada de Bloque 2b más arriba ──────────
                         _risk_components_alt = [_risk_input_alt] + list(_extra_risk_inputs_alt)
+                        for _rc_new in _risk_components_alt:
+                            _rc_new.renews_asset = _d_renews
 
                         # ── PASO 1: proyecto provisional con optimal_year=execution_year ──
                         # Necesario para que evaluate_with_timing() calcule el año óptimo
@@ -7294,6 +7321,8 @@ padding:12px 16px;margin-top:6px;">
                             business_unit=_w_bu,
                             investment_type=_w_inv,
                             asset_type=_d_asset_type,
+                            asset_life_years=_d_life,
+                            need_continues=_d_need,
                             is_baseline=False,
                             exclusion_group_id=_grp_id,
                             valuation_methodology=_w_meth,
@@ -7340,6 +7369,8 @@ padding:12px 16px;margin-top:6px;">
                             business_unit=_w_bu,
                             investment_type=_w_inv,
                             asset_type=_d_asset_type,
+                            asset_life_years=_d_life,
+                            need_continues=_d_need,
                             is_baseline=False,
                             exclusion_group_id=_grp_id,
                             valuation_methodology=_w_meth,
@@ -7389,6 +7420,18 @@ padding:12px 16px;margin-top:6px;">
                             _alerta_marg = f"Error en evaluación: {_emarg}"
                             _opex_npv_mm = 0.0
 
+                        _vida_nota = ""
+                        _r_vida = _r_marg.get("alternative_result", {})
+                        if _r_vida.get("asset_life_years"):
+                            _vida_nota = (
+                                f"VNT de la alternativa: {_r_vida['net_value_COP']/1e6:,.0f} MM "
+                                f"(residual imputado) · {_r_vida['net_value_linear_residual_COP']/1e6:,.0f} MM "
+                                f"(lineal) · {_r_vida['net_value_no_residual_COP']/1e6:,.0f} MM (sin residual). "
+                                f"Reposiciones en el horizonte: {_r_vida['replacements_in_window']}. "
+                                f"Años con beneficios: {_r_vida['service_years_evaluated']}.")
+                            if _r_vida.get("residual_method_changes_decision"):
+                                _vida_nota += " ⚠️ La decisión cambia según el método de residual."
+
                         _alts_done_new  = _w_done + [{
                             "letter":        _letter,
                             "name":          _d_name,
@@ -7405,6 +7448,7 @@ padding:12px 16px;margin-top:6px;">
                             "risk_mm":       _risk_mm,
                             "cod_mm":        _cod_mm,
                             "alerta":        _alerta_marg,
+                            "vida_nota":     _vida_nota,
                             "meth":          _w_meth,
                             "reto_inputs":   _drv_new,
                             # Timing real por alternativa
@@ -7428,6 +7472,9 @@ padding:12px 16px;margin-top:6px;">
                             f"w_alt_{_letter}_rrc":            _d_rrc,
                             f"w_alt_{_letter}_rrp":            _d_rrp,
                             f"w_alt_{_letter}_asset_type":     _d_asset_type,
+                            f"w_alt_{_letter}_life":           _d_life,
+                            f"w_alt_{_letter}_need":           _d_need,
+                            f"w_alt_{_letter}_renews":         _d_renews,
                         }
                         if _w_model_level == "RULE_BASED":
                             _upd[f"w_alt_{_letter}_checklist"] = _checklist_results
@@ -7545,6 +7592,8 @@ padding:12px 16px;margin-top:6px;">
                     _rsk = _ad.get("risk_mm",       0.0)
                     _cod = _ad.get("cod_mm",        0.0)
                     _alt = _ad.get("alerta")
+                    if _ad.get("vida_nota"):
+                        st.caption(_ad["vida_nota"])
                     _vm_color  = EPM_DARK if _vm >= 0 else EPM_RED
                     _vm_icon   = "✅" if _vm >= 0 else "⚠️"
                     _meth_badge = {
@@ -9242,6 +9291,10 @@ with _tab_plan:
                       "Cuesta ~15 corridas adicionales del MILP."))
         with col_p6:
             cascade_cod = st.checkbox("Cascada CoD en precedencias", value=True)
+        post_plan_b = st.number_input(
+            "Cupo anual después del plan (B COP) — 0 = promedio de las vigencias",
+            min_value=0.0, value=0.0, step=0.1, format="%.1f", key="post_plan_budget",
+            help="Limita las reposiciones y la inversión que pasan de la última vigencia.")
 
     # ══════════════════════════════════════════════════════════════════════════
     # PARÁMETROS ESPECÍFICOS DEL ESCENARIO
@@ -9344,6 +9397,17 @@ por negocio para evitar que el optimizer canibalice las BU de menor VEI relativo
         total_cap_b = sum(p.costs.capex_COP for p in projects_for_budget)
         for yr in years_cfg:
             capex_total_by_yr[yr] = total_cap_b / len(years_cfg)
+    # D-25: las reposiciones también son CAPEX solicitado en su vigencia
+    _repo_demand, _repo_errors = replacement_demand_by_year(
+        ValueEngine(cfg), projects_for_budget, years_cfg[0])
+    for yr in years_cfg:
+        capex_total_by_yr[yr] += _repo_demand.get(yr, 0.0)
+    for _msg in _repo_errors:
+        st.error(_msg)
+    if any(_repo_demand.get(yr) for yr in years_cfg):
+        st.caption(
+            f"La base de cada vigencia incluye reposiciones futuras: "
+            f"{fmt_cop(sum(_repo_demand.get(yr, 0.0) for yr in years_cfg))} dentro del plan.")
 
     cols_yr = st.columns(len(years_cfg))
     budget_by_year: Dict[int, float] = {}
@@ -9437,6 +9501,9 @@ por negocio para evitar que el optimizer canibalice las BU de menor VEI relativo
                     cfg_tmp = copy.deepcopy(cfg)
                     cfg_tmp.setdefault("dependency_engine", {})
                     cfg_tmp["dependency_engine"]["cascade_cod_enabled"] = cascade_cod
+
+                    cfg_tmp["replacement_budget_after_plan_COP"] = (
+                        post_plan_b * 1e9 if post_plan_b > 0 else None)
 
                     opt = EnterpriseOptimizer(config=cfg_tmp)
 
@@ -10298,6 +10365,22 @@ por negocio para evitar que el optimizer canibalice las BU de menor VEI relativo
                             f'{r["drag_reason"]}</div>',
                             unsafe_allow_html=True
                         )
+
+        # ── D-25: reposiciones futuras de lo seleccionado ─────────────────────
+        _repos = [{"ID": r["project_id"], "Año": x["year"],
+                   "Reposición (MM)": round(x["capex_COP"] / 1e6, 1),
+                   "Dentro del plan": "Sí" if x["in_plan"] else "No — usa el cupo posterior"}
+                  for r in result.selected for x in r.get("replacement_schedule", [])]
+        if _repos:
+            with st.expander(f"🔁 {len(_repos)} reposición(es) futura(s)"):
+                st.dataframe(pd.DataFrame(_repos), use_container_width=True)
+        if result.post_plan_utilization:
+            with st.expander("📆 Gasto y cupo después del plan"):
+                st.dataframe(pd.DataFrame([
+                    {"Año": y, "Usado (MM)": round(u["used_COP"] / 1e6, 1),
+                     "Cupo (MM)": round(u["available_COP"] / 1e6, 1)}
+                    for y, u in sorted(result.post_plan_utilization.items())]),
+                    use_container_width=True)
 
         # ── Proyectos postergados ─────────────────────────────────────────────
         if result.postponed:

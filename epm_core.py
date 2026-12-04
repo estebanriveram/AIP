@@ -2306,6 +2306,12 @@ class RiskInput:
     'Costo directo expansión') — sin esto, un desglose de varios componentes
     no significa nada para quien lo lee."""
 
+    renews_asset: bool = False
+    """D-24: la alternativa deja un activo NUEVO en este componente. En modo
+    Weibull la tasa de falla con proyecto parte de edad cero y vuelve a cero en
+    cada reposición (cada asset_life_years). False: comportamiento anterior
+    (tasa con proyecto proporcional a la del activo actual)."""
+
     asset_type: str = ""
     """Tipo de activo de ESTE componente — cada componente puede ser un tipo
     de activo distinto (o ninguno, si es costo directo). Único consumidor:
@@ -2486,6 +2492,18 @@ class ProjectInput:
       'asset_aware'     — Predictivo: Weibull/Degradación/EEOL integrado
     El rigor del badge guía al evaluador sobre la calidad del dato."""
 
+    # ── D-23: vida útil del activo que crea esta alternativa ───────────
+    asset_life_years: int = 0
+    """Vida útil (años en servicio) del activo que deja la alternativa.
+    0 = no declarada: no hay residual, reposición ni corte (sin vida por defecto)."""
+
+    # ── D-24: ¿la necesidad sigue cuando el activo termina su vida? ────
+    need_continues: Optional[bool] = None
+    """Obligatorio si asset_life_years > 0. True: se cobra la reposición en
+    cadena dentro de la ventana. False (una sola vez): si la vida es menor que la
+    ventana, beneficios, riesgo mitigado y OPEX se cortan al fin de la vida.
+    En ambos casos, la vida no consumida se reconoce como residual imputado."""
+
     # ── CAMPO — Captura de Contexto del Problema ───────────────────────
     problem_description: str = ""
     """Descripción breve del problema técnico o necesidad que justifica la inversión.
@@ -2575,7 +2593,7 @@ class ProjectActual:
     Se combina con ProjectInput para calcular las métricas EVM:
       PV  = Planned Value   (costo planificado acumulado a fecha de corte)
       AC  = Actual Cost     (costo real acumulado)
-      EV  = Earned Value    (PV × pct_complete)
+      EV  = Earned Value    (presupuesto total × avance físico)
       SPI = EV / PV         (Schedule Performance Index)
       CPI = EV / AC         (Cost Performance Index)
       ETC = (capex_total − EV) / CPI   (Estimate to Complete)
@@ -2606,7 +2624,7 @@ class ProjectActual:
 
     ev_COP: float = -1.0
     """Earned Value declarado explícitamente en COP.
-    Si es -1.0 (default), el EVMEngine lo calcula como PV × pct_complete.
+    Si es -1.0 (default), el EVMEngine lo calcula como presupuesto total × pct_complete.
     Úsalo cuando EPM tenga un EV diferente del método porcentual
     (ej. EV por hitos con pesos distintos al costo planificado uniforme)."""
 
@@ -2676,9 +2694,10 @@ class EVMEngine:
         """
         Calcula las métricas EVM para un proyecto dado sus gastos reales.
 
-        Asume distribución uniforme del CAPEX entre execution_year y
-        (execution_year + construction_years - 1). Si se necesita una curva S
-        real, el llamador puede sobrescribir ev_COP en ProjectActual.
+        El presupuesto y el valor planificado salen del perfil por año cuando
+        existe (reanclado al año de ejecución); si no, el CAPEX se reparte igual
+        entre los años de obra. Valor ganado = presupuesto × avance físico, salvo
+        que ProjectActual declare ev_COP (D-29).
 
         Args:
             project:  ProjectInput con los datos planificados del proyecto.
@@ -2693,7 +2712,7 @@ class EVMEngine:
             cut_year = actual.cut_year if actual.cut_year > 0 \
                        else datetime.datetime.now().year
 
-        capex_total = project.costs.capex_COP
+        capex_total = _capex_total(project)
         duration    = max(1, project.construction_years)
         exec_year   = project.execution_year
 
@@ -2704,12 +2723,17 @@ class EVMEngine:
         years_elapsed = max(0, cut_year - exec_year + 1)
         years_in_plan = min(years_elapsed, duration)
         pv_cop = capex_per_yr * years_in_plan
+        by_year = getattr(project.costs, "capex_by_year", None)
+        if by_year:
+            declared = project.declared_execution_year or exec_year
+            pv_cop = sum(v for y, v in by_year.items()
+                         if y + exec_year - declared <= cut_year)
 
         # ── EV: Earned Value ─────────────────────────────────────────────────
         if actual.ev_COP >= 0:
             ev_cop = actual.ev_COP          # declarado explícitamente
         else:
-            ev_cop = pv_cop * actual.pct_complete
+            ev_cop = capex_total * actual.pct_complete
 
         # ── Métricas derivadas ────────────────────────────────────────────────
         ac_cop  = actual.ac_COP
@@ -3765,6 +3789,79 @@ class ValueEngine:
         return self.horizon
 
     # ── Valor Anual Equivalente (EAV) ──────────────────────────────────
+    @staticmethod
+    def _declared_life(project: "ProjectInput") -> int:
+        life = int(getattr(project, "asset_life_years", 0) or 0)
+        if life < 0:
+            raise ValueError(
+                f"Proyecto '{project.id}': asset_life_years no puede ser negativo.")
+        if life > 0 and getattr(project, "need_continues", None) is None:
+            raise ValueError(
+                f"Proyecto '{project.id}': con asset_life_years declarada hay que "
+                f"declarar need_continues (¿la necesidad continúa o es de una sola vez?).")
+        return life
+
+    def _service_years(self, project: "ProjectInput", window_years: int) -> int:
+        """Años con beneficios: se recortan solo en inversiones de una sola vez
+        cuya vida termina antes que la ventana (D-24)."""
+        life = self._declared_life(project)
+        if life and project.need_continues is False and life < window_years:
+            if getattr(project, "delta_r_override_COP", 0.0) != 0.0:
+                raise ValueError(
+                    f"Proyecto '{project.id}': delta_r_override_COP es un total ya "
+                    f"calculado y no se puede recortar a {life} años de vida.")
+            return life
+        return window_years
+
+    def calc_life_adjustment_pv(self, project: "ProjectInput", capex_nominal: float,
+                                window_years: int, years_to_service_start: int,
+                                inflation: float) -> dict:
+        """Reposiciones y valor residual, en valor presente (D-24).
+
+        Necesidad que continúa: se repone cada L años dentro de la ventana H, a
+        P_j = CAPEX × (1+inflación)^(j·L). Al cierre de la ventana, el último
+        activo instalado (usado m años) deja el valor imputado por recuperación
+        de capital:  P_j × (A/P,i,L) × (P/A,i,L−m).
+        Se informa además el residual lineal P_j × (L−m)/L como sensibilidad.
+        """
+        out = {"residual_pv": 0.0, "residual_linear_pv": 0.0,
+               "replacement_pv": 0.0, "replacements": 0, "schedule": []}
+        life = self._declared_life(project)
+        if life == 0 or capex_nominal <= 0:
+            return out
+        i = self.wacc
+        start = years_to_service_start
+        last_price, last_install = capex_nominal, 0
+        if project.need_continues:
+            j = 1
+            while j * life < window_years:
+                last_price = capex_nominal * (1.0 + inflation) ** (j * life)
+                last_install = j * life
+                out["replacement_pv"] += last_price / (1.0 + i) ** (start + last_install)
+                out["replacements"] += 1
+                out["schedule"].append((last_install, last_price))
+                j += 1
+        used = window_years - last_install
+        if used < life:
+            linear = (life - used) / life
+            imputed = (linear if abs(i) < 1e-12 else
+                       (1.0 - (1.0 + i) ** -(life - used)) / (1.0 - (1.0 + i) ** -life))
+            disc = (1.0 + i) ** (start + window_years)
+            out["residual_pv"] = last_price * imputed / disc
+            out["residual_linear_pv"] = last_price * linear / disc
+        return out
+
+    def sensitivity_asset_life(self, project: "ProjectInput", lives: list) -> list:
+        """VNT de la alternativa con las vidas útiles que el analista quiera probar."""
+        rows = []
+        for life in lives:
+            alt = copy.copy(project)
+            alt.asset_life_years = int(life)
+            vnt = self.evaluate(alt)["net_value_COP"]
+            rows.append({"asset_life_years": int(life), "net_value_COP": vnt,
+                         "creates_value": vnt > 0})
+        return rows
+
     def calc_eav(self, vnt_cop: float, horizon: int) -> float:
         """Convierte VNT (NPV acumulado) en Valor Anual Equivalente.
 
@@ -4054,7 +4151,8 @@ class ValueEngine:
                    horizon: int = None,
                    business_unit: str = "",
                    risk_growth_rate: float = 0.0,
-                   deferral_years: int = 0) -> dict:
+                   deferral_years: int = 0,
+                   renewal_life: int = 0) -> dict:
         """ΔR = (EAL_base − EAL_residual) × (1+g)^deferral × NPV_factor × FD_lag.
 
         Reglas que aplica (Copperleaf C55 §4.2-4.3):
@@ -4215,8 +4313,20 @@ class ValueEngine:
             pof_residual_at_eval = pof_baseline_at_eval * ratio_prob
 
             # Y la tasa ANUAL, que es la que se convierte en dinero
+            # D-24: con activo renovado, la tasa con proyecto es la de un activo
+            # nuevo que vuelve a edad cero en cada reposición.
+            renews = getattr(risk, "renews_asset", False)
+
+            def _h_with_project(h_base: float, k: int) -> float:
+                if not renews:
+                    return h_base * ratio_prob
+                new_age = ((k - 1) % renewal_life) + 1 if renewal_life > 0 else k
+                return self._tasa_falla_anual(new_age, risk.weibull_eta, risk.weibull_beta)
+
+            if renews:
+                pof_residual_at_eval = 0.0
             h_b0 = self._tasa_falla_anual(age_eval, risk.weibull_eta, risk.weibull_beta)
-            h_r0 = h_b0 * ratio_prob
+            h_r0 = _h_with_project(h_b0, 1)
 
             # ΔR anual en el punto de evaluación
             delta_r = cof_b * h_b0 - cof_r * h_r0
@@ -4229,7 +4339,7 @@ class ValueEngine:
             for k in range(1, h + 1):
                 age_k  = age_eval + k
                 h_bk   = self._tasa_falla_anual(age_k, risk.weibull_eta, risk.weibull_beta)
-                h_rk   = h_bk * ratio_prob
+                h_rk   = _h_with_project(h_bk, k)
                 dr_k   = cof_b * h_bk - cof_r * h_rk
                 delta_r_npv_pre_lag += dr_k / ((1.0 + self.wacc) ** k)
 
@@ -4241,7 +4351,7 @@ class ValueEngine:
                 for t in range(1, deferral_years + 1):
                     h_bt = self._tasa_falla_anual(
                         risk.asset_age_years + t, risk.weibull_eta, risk.weibull_beta)
-                    dr_t = cof_b * h_bt - cof_r * (h_bt * ratio_prob)
+                    dr_t = cof_b * h_bt - cof_r * _h_with_project(h_bt, t)
                     exposure_npv += dr_t / ((1.0 + self.wacc) ** t)
 
         else:
@@ -4278,6 +4388,10 @@ class ValueEngine:
         # El riesgo neto de diferir = el mitigado a futuro MENOS el que se
         # sufrió esperando. Sin restar, postergar era gratis.
         delta_r_npv -= exposure_npv
+        if getattr(risk, "renews_asset", False) and pof_mode != "weibull":
+            warnings_list.append(
+                "⚠️ renews_asset solo tiene efecto con curva Weibull; este componente "
+                "no la tiene.")
 
         return {
             "baseline_annual_COP":   base,
@@ -4391,7 +4505,7 @@ class ValueEngine:
         return float(ot.get("risk_growth_rate", 0.15))
 
     def _calc_timing(self, project: ProjectInput,
-                     benefits_npv: float) -> dict:
+                     benefits_npv: float, service_years: int = None) -> dict:
         """
         Cost of Delay (CoD) — Copperleaf C55 §6.2.
 
@@ -4410,7 +4524,7 @@ class ValueEngine:
         # mensual 3× menor que si se divide por el horizonte global de 10a.
         # Usar el horizonte incorrecto sobreestima la urgencia para activos de larga vida.
         h_asset = project.analysis_horizon_years
-        horizon_months = h_asset * 12
+        horizon_months = (service_years or h_asset) * 12
         # CoD sobre beneficios de drivers únicamente — ΔR separado
         cod_monthly = benefits_npv / horizon_months if horizon_months > 0 else 0.0
         cod_total = cod_monthly * delay * 12 if delay > 0 else 0.0
@@ -4465,12 +4579,16 @@ class ValueEngine:
         # excluyentes exige el mismo horizonte de calendario para todas.
         h_eval = max(1, h_asset - deferral_years) if deferral_years > 0 else h_asset
 
+        life = self._declared_life(project)
+        service_years = self._service_years(project, h_eval)
+        truncated = service_years < h_eval
+
         driver_results = [
             self._calc_driver(
                 d,
                 construction_years=eff_cy,
                 benefit_start_offsets=project.benefit_start_offsets,
-                horizon=h_eval,
+                horizon=service_years,
             )
             for d in project.drivers
         ]
@@ -4508,10 +4626,11 @@ class ValueEngine:
                 r = self._calc_risk(
                     component,
                     construction_years=eff_cy,
-                    horizon=h_eval,
+                    horizon=service_years,
                     business_unit=project.business_unit,
                     risk_growth_rate=g_comp,
                     deferral_years=deferral_years,
+                    renewal_life=life,
                 )
                 r["label"] = component.label
                 r["source_asset_id"] = component.source_asset_id
@@ -4554,7 +4673,8 @@ class ValueEngine:
         # 3. Cost of Delay — Copperleaf C55 §6.2
         #    Solo depende de los beneficios de los drivers y el retraso.
         #    ΔR no entra aquí — es un componente independiente del VNT.
-        timing = self._calc_timing(project, benefits_raw)
+        timing = self._calc_timing(project, benefits_raw,
+                                   service_years=service_years if truncated else None)
         cod = timing["cod_total_COP"]
 
         # 4. Costos (CAPEX + OPEX incremental como medidas negativas)
@@ -4623,7 +4743,7 @@ class ValueEngine:
         # degradation_engine.opex_growth_rate, que hoy solo usa el motor de
         # degradación. Cualquiera de las dos altera la conformidad con C55.
         opex_npv = self._npv_annual(project.costs.opex_incremental_COP_year,
-                                    horizon=h_asset)
+                                    horizon=service_years if truncated else h_asset)
 
         cost_npv = project.costs.weight * (capex_pv + opex_npv)  # weight = -1.0
 
@@ -4638,7 +4758,16 @@ class ValueEngine:
         #
         #    NO hay TF multiplicando los beneficios — ese mecanismo duplicaba
         #    el castigo por retraso que el CoD ya captura correctamente.
-        net_value = benefits_raw - cod + delta_r_npv + cost_npv
+        life_adj = self.calc_life_adjustment_pv(
+            project, capex, window_years=service_years,
+            years_to_service_start=deferral_years + project.construction_years,
+            inflation=capex_inflation_rate)
+        residual_pv = life_adj["residual_pv"]
+        replacement_pv = life_adj["replacement_pv"]
+        net_value = benefits_raw - cod + delta_r_npv + cost_npv - replacement_pv + residual_pv
+        # Sensibilidad al método de residual (D-24)
+        net_value_linear = net_value - residual_pv + life_adj["residual_linear_pv"]
+        net_value_no_residual = net_value - residual_pv
 
         # 6. VEI clásico + VEI_EAV normalizado por horizonte de activo
         # Denominador en valor presente, igual que el numerador: dividir un VNT
@@ -4713,6 +4842,21 @@ class ValueEngine:
             "delta_r_npv_COP": delta_r_npv,
             "timing_analysis": timing,
             "cost_npv_COP": cost_npv,
+            "asset_life_years": project.asset_life_years,
+            "residual_value_pv_COP": residual_pv,
+            "need_continues": project.need_continues,
+            "life_shorter_than_horizon": 0 < life < h_eval,
+            "service_years_evaluated": service_years,
+            "replacements_in_window": life_adj["replacements"],
+            "replacement_capex_pv_COP": replacement_pv,
+            # D-25: desembolsos futuros, en años contados desde el año de arranque
+            "replacement_schedule": [
+                {"years_after_start": project.construction_years + offset, "capex_COP": price}
+                for offset, price in life_adj["schedule"]],
+            "net_value_linear_residual_COP": net_value_linear,
+            "net_value_no_residual_COP": net_value_no_residual,
+            "residual_method_changes_decision": len(
+                {v > 0 for v in (net_value, net_value_linear, net_value_no_residual)}) > 1,
             "net_value_COP": net_value,
             "value_efficiency_index": vei,
             # ── EAV y VEI normalizado ────────────────────────────────────
@@ -4798,9 +4942,12 @@ class ValueEngine:
         capex_low  = capex_eff * (1.0 + f_low)    # costo optimista
         capex_high = capex_eff * (1.0 + f_high)   # costo pesimista
 
-        # Coeficiente −1.0 del CAPEX en la ecuación maestra
-        nv_high = nv_base - (capex_low  - capex_eff)   # costo bajo  → VNT alto
-        nv_low  = nv_base - (capex_high - capex_eff)   # costo alto  → VNT bajo
+        # Coeficiente del CAPEX en la ecuación maestra: −1.0, atenuado por el
+        # valor residual (D-23), que es proporcional al mismo CAPEX.
+        net_capex = (capex_eff - base_result.get("residual_value_pv_COP", 0.0)
+                     + base_result.get("replacement_capex_pv_COP", 0.0))
+        nv_high = nv_base - net_capex * f_low     # costo bajo  → VNT alto
+        nv_low  = nv_base - net_capex * f_high    # costo alto  → VNT bajo
 
         return {
             "estimate_class":    cls_key,
@@ -4915,6 +5062,10 @@ class ValueEngine:
         fd_constr = (1.0 / ((1.0 + self.wacc) ** project.construction_years)
                      if project.construction_years > 0 else 1.0)
 
+        life = self._declared_life(project)
+        service_years = self._service_years(project, h_asset_timing)
+        truncated = service_years < h_asset_timing
+
         yearly_results = []
 
         for t in range(horizon_years + 1):
@@ -4958,10 +5109,11 @@ class ValueEngine:
                     _risk_t = self._calc_risk(
                         risk_inp,
                         construction_years=project.construction_years,
-                        horizon=h_asset_timing,
+                        horizon=service_years,
                         business_unit=project.business_unit,
                         risk_growth_rate=0.0,        # ignorado en modo Weibull
                         deferral_years=t,
+                        renewal_life=life,
                     )
                     comp_delta_r_annual = _risk_t["delta_r_annual_COP"]
                     # _calc_risk() YA aplicó internamente el descuento por años
@@ -4985,7 +5137,7 @@ class ValueEngine:
                     # Anualidad Gordon — consistente con _calc_risk() (C55 §4.3 + ).
                     _g  = g_comp
                     _r  = self.wacc
-                    _h  = h_asset_timing
+                    _h  = service_years
                     if abs(_r - _g) < 1e-9:
                         gordon_timing = float(_h)
                     elif _g > 0:
@@ -5007,7 +5159,7 @@ class ValueEngine:
                     d,
                     construction_years=modified_project.construction_years,
                     benefit_start_offsets=modified_project.benefit_start_offsets,
-                    horizon=h_asset_timing,
+                    horizon=service_years,
                 )
                 for d in modified_project.drivers
             ]
@@ -5018,12 +5170,13 @@ class ValueEngine:
             # ΔR degradado NO se incluye en cod_monthly — entra explícito en
             # benefits_timed para reflejar el crecimiento del riesgo año a año
             # sin doble conteo (era el bug previo: se sumaba en CoD y en ΔR).
-            horizon_months = h_asset_timing * 12
+            horizon_months = service_years * 12
             cod_monthly = benefits_raw / horizon_months if horizon_months > 0 else 0.0
             cod_total = cod_monthly * (t * 12) if t > 0 else 0.0
 
             # ── Net Value en este año ────────────────────────────────────────
-            opex_npv = self._npv_annual(project.costs.opex_incremental_COP_year, horizon=h_asset_timing)
+            opex_npv = self._npv_annual(project.costs.opex_incremental_COP_year,
+                                        horizon=service_years if truncated else h_asset_timing)
             cost_npv_t = -1.0 * (capex_pv_t + opex_npv)
 
             # Cada rama de riesgo ya devolvió su ΔR COMPLETAMENTE descontado
@@ -5031,9 +5184,13 @@ class ValueEngine:
             # solo se suma. Antes se volvía a multiplicar por (tf × fd_constr),
             # lo que en la rama Weibull cobraba el rezago de obra dos veces.
             benefits_timed = benefits_raw * tf - cod_total + degraded_delta_r_npv
-            net_value_t = benefits_timed + cost_npv_t
-            # El VEI divide por el CAPEX a valor presente — el mismo denominador
-            # que usa evaluate(). Numerador y denominador en la misma moneda.
+            life_adj_t = self.calc_life_adjustment_pv(
+                project, capex_t, window_years=service_years,
+                years_to_service_start=t + project.construction_years,
+                inflation=capex_inflation_rate)
+            residual_pv_t = life_adj_t["residual_pv"]
+            net_value_t = (benefits_timed + cost_npv_t
+                           - life_adj_t["replacement_pv"] + residual_pv_t)
             vei_t = net_value_t / capex_pv_t if capex_pv_t > 0 else 0.0
 
             yearly_results.append({
@@ -5047,6 +5204,8 @@ class ValueEngine:
                 "timing_factor":         tf,
                 "cod_total_COP":         cod_total,
                 "cost_npv_COP":          cost_npv_t,
+                "residual_value_pv_COP": residual_pv_t,
+                "replacement_capex_pv_COP": life_adj_t["replacement_pv"],
                 "net_value_COP":         net_value_t,
                 "vei":                   vei_t,
             })
@@ -5933,64 +6092,164 @@ class PortfolioResult:
     total_capex: float
     solver_status: str
     config_version: str
+    # D-26: {año posterior al plan: {used_COP, available_COP}}
+    post_plan_utilization: dict = field(default_factory=dict)
 
 
-def _preselect_by_eav(projects: list, engine: "ValueEngine"):
-    """Para cada exclusion_group_id con más de una alternativa, se queda
-    solo la de mayor Valor Anual Equivalente — salvo que una de las
-    alternativas esté protegida (no-discrecional o con Gasto Comprometido
-    ya firmado), en cuyo caso esa gana sin importar su EAV. Sin esto, el
-    punto donde efectivamente se decide cuál alternativa de una necesidad
-    se ejecuta compara net_value_COP crudo, que favorece sistemáticamente
-    a la alternativa de vida más larga por pura acumulación — el EAV
-    existe precisamente para evitarlo, pero hasta ahora no decidía nada.
+def _replacement_flows(eval_result: dict, start_year: int) -> dict:
+    """D-25: {año calendario: pesos nominales} de las reposiciones de un candidato."""
+    flows: dict = {}
+    for item in eval_result.get("replacement_schedule", []):
+        year = start_year + item["years_after_start"]
+        flows[year] = flows.get(year, 0.0) + item["capex_COP"]
+    return flows
 
-    'Protegida' = is_mandatory O is_committed. Un proyecto con contrato ya
-    firmado (is_committed) fuerza su ejecución vía R11 sin importar la
-    optimización — descartarlo por EAV antes de que R11 llegue a
-    protegerlo sería exactamente el mismo error que ya se corrigió para
-    is_mandatory, con la agravante de que hay un contrato de por medio.
 
-    Devuelve (ganadores, descartados). `descartados` es una lista de
-    tuplas (proyecto_descartado, proyecto_ganador) — quien llame reporta
-    la razón en el formato que le convenga a su propio resultado.
+def _replacement_report(flows: dict, plan_years) -> list:
+    """Reposiciones de un seleccionado; in_plan=False: fuera de las vigencias,
+    no quedan restringidas por ningún cupo."""
+    return [{"year": y, "capex_COP": v, "in_plan": y in plan_years}
+            for y, v in sorted(flows.items())]
 
-    No modifica exclusion_group_id ni ninguna otra restricción existente:
-    la unicidad de grupo (R3d) sigue vigente en ambos optimizadores como
-    salvaguarda, no se retira.
+
+def _post_plan_budgets(config: dict, plan_budgets: dict, flows) -> dict:
+    """D-26/D-27: cupo de los años posteriores al plan en los que hay gasto.
+
+    Regla: el declarado en `replacement_budget_after_plan_COP`; si no se declara,
+    continúa el promedio anual de los cupos de las vigencias del plan.
+    """
+    last = max(plan_budgets)
+    years = sorted({y for f in flows for y in f if y > last})
+    declared = config.get("replacement_budget_after_plan_COP")
+    cap = (float(declared) if declared is not None
+           else sum(plan_budgets.values()) / len(plan_budgets))
+    return {y: cap for y in years}
+
+
+def _deferred_capex_factor(project, eval_result: dict) -> float:
+    """D-26: precio de la inversión inicial al aplazarla, el mismo que usa
+    evaluate(). Un perfil por año ya viene en pesos nominales y un gasto
+    comprometido está pactado: no se inflan."""
+    base = project.costs.capex_COP
+    if (getattr(project.costs, "capex_by_year", None)
+            or getattr(project, "is_committed", False) or base <= 0):
+        return 1.0
+    return eval_result["capex_COP"] / base
+
+
+def _capex_total(project) -> float:
+    """Inversión inicial total: el perfil por año si existe, si no el escalar."""
+    by_year = getattr(project.costs, "capex_by_year", None)
+    return sum(by_year.values()) if by_year else project.costs.capex_COP
+
+
+def _post_plan_flows(project, start_year: int, factor: float, replacements: dict,
+                     last_year: int) -> dict:
+    """D-27: todo lo que un candidato pide después del plan: la inversión
+    inicial que se extiende (obra o perfil) y sus reposiciones."""
+    by_year = getattr(project.costs, "capex_by_year", None)
+    if by_year:
+        declared = project.declared_execution_year or project.execution_year
+        initial = {y + start_year - declared: v for y, v in by_year.items()}
+    else:
+        cy = max(1, project.construction_years)
+        initial = {start_year + k: project.costs.capex_COP / cy for k in range(cy)}
+    flows = {y: v * factor for y, v in initial.items() if y > last_year}
+    for year, amount in replacements.items():
+        if year > last_year:
+            flows[year] = flows.get(year, 0.0) + amount
+    return flows
+
+
+def replacement_demand_by_year(engine, projects: list, base_year: int) -> tuple:
+    """D-25: reposiciones que pide el portafolio en sus años declarados, para
+    sumarlas a la demanda de referencia con la que se arman los cupos.
+    Retorna ({año: pesos}, [errores de declaración])."""
+    demand: dict = {}
+    errors: list = []
+    for p in projects:
+        if not getattr(p, "asset_life_years", 0):
+            continue
+        try:
+            r = engine.evaluate(p, deferral_years=max(0, p.execution_year - base_year))
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        for year, amount in _replacement_flows(r, p.execution_year).items():
+            demand[year] = demand.get(year, 0.0) + amount
+    return demand, errors
+
+
+def _resolve_exclusion_groups(projects: list, started_ids=frozenset()):
+    """Prepara los grupos de alternativas (exclusion_group_id) para el MILP.
+
+    D-22: las alternativas de una necesidad compiten DENTRO del optimizador,
+    que ve el presupuesto y el resto del portafolio. Elegir una antes (como
+    hacia la preseleccion por EAV de D-10) podia dejar sin atender una
+    necesidad con una alternativa pagable.
+
+    Para que el VNT de dos alternativas sea comparable, todas las de un grupo
+    deben declarar el mismo analysis_horizon_years; si no, ValueError.
+
+    Solo se retiran las hermanas de una alternativa 'protegida': no
+    discrecional (is_mandatory), con Gasto Comprometido (is_committed) o ya
+    iniciada segun actuals (started_ids). Dos protegidas en el mismo grupo son
+    un error de captura.
+
+    Devuelve (candidatos, descartados), con descartados como lista de tuplas
+    (proyecto_descartado, proyecto_protegido).
     """
     from collections import defaultdict as _dd
     grupos: dict = _dd(list)
-    ganadores = []
     for p in projects:
         gid = getattr(p, "exclusion_group_id", None)
         if gid:
             grupos[gid].append(p)
-        else:
-            ganadores.append(p)
 
     descartados = []
     for gid, alternativas in grupos.items():
         if len(alternativas) == 1:
-            ganadores.append(alternativas[0])
             continue
-        protegidas = [p for p in alternativas if p.is_mandatory or getattr(p, "is_committed", False)]
+        if len({p.analysis_horizon_years for p in alternativas}) > 1:
+            detalle = ", ".join(
+                f"{p.id}={p.analysis_horizon_years}" for p in alternativas)
+            raise ValueError(
+                f"Grupo de exclusión '{gid}': sus alternativas declaran distinto "
+                f"horizonte de análisis ({detalle}). Para compararlas deben usar "
+                f"el mismo analysis_horizon_years."
+            )
+        protegidas = [
+            p for p in alternativas
+            if p.is_mandatory or getattr(p, "is_committed", False)
+            or p.id in started_ids
+        ]
         if len(protegidas) > 1:
             raise ValueError(
                 f"Grupo de exclusión '{gid}': hay {len(protegidas)} alternativas "
-                f"protegidas (no-discrecional o Gasto Comprometido) "
+                f"protegidas (no discrecional, Gasto Comprometido o ya iniciada) "
                 f"({', '.join(p.id for p in protegidas)}). "
-                f"Solo una alternativa del grupo puede ejecutarse — a lo sumo "
-                f"una puede estar protegida."
+                f"Solo una alternativa del grupo puede ejecutarse."
             )
         if protegidas:
-            ganador = protegidas[0]
-        else:
-            ganador = max(alternativas, key=lambda p: engine.evaluate(p)["eav_COP"])
-        ganadores.append(ganador)
-        descartados.extend((p, ganador) for p in alternativas if p is not ganador)
+            descartados.extend(
+                (p, protegidas[0]) for p in alternativas if p is not protegidas[0])
 
-    return ganadores, descartados
+    fuera = {id(p) for p, _ in descartados}
+    return [p for p in projects if id(p) not in fuera], descartados
+
+
+def _motivo_alternativa_no_elegida(proj, projects: list, selected: list,
+                                   por_defecto: str) -> str:
+    """Razón de postergación: si ganó una hermana del mismo grupo, la nombra."""
+    gid = getattr(proj, "exclusion_group_id", None)
+    if gid:
+        hermanas = {p.id for p in projects
+                    if getattr(p, "exclusion_group_id", None) == gid and p.id != proj.id}
+        for item in selected:
+            if item["project_id"] in hermanas:
+                return ("Alternativa no elegida: el optimizador seleccionó "
+                        f"{item['project_id']} del mismo grupo")
+    return por_defecto
 
 
 class PortfolioOptimizer:
@@ -6028,10 +6287,9 @@ class PortfolioOptimizer:
         if base_year is None:
             base_year = datetime.now().year
 
-        # Preselección por EAV: reduce cada grupo de exclusión a una sola
-        # alternativa ANTES de construir cualquier matriz — el resto del
-        # método nunca ve las alternativas descartadas.
-        projects, _preselect_descartados = _preselect_by_eav(projects, self.engine)
+        # D-22: todas las alternativas llegan al MILP; solo salen las hermanas
+        # de una alternativa protegida.
+        projects, _grupo_descartados = _resolve_exclusion_groups(projects)
 
         n_proj = len(projects)
         n_years = len(budget_periods)
@@ -6041,6 +6299,8 @@ class PortfolioOptimizer:
 
         # ── Net Value por proyecto × vigencia (CoD materializado si se posterga) ──
         net_values = np.zeros((n_proj, n_years))
+        repl_flows: dict = {}    # D-25: (i, s) → {año: reposición nominal}
+        price_factor: dict = {}  # D-26: (i, s) → inflación de la inversión inicial
         # Matriz CAPEX real por proyecto × vigencia (Copperleaf C55 §5.3)
         # capex_matrix[i, t] = CAPEX del proyecto i en la vigencia t.
         # Para proyectos con construction_years > 1, el CAPEX se distribuye
@@ -6111,6 +6371,8 @@ class PortfolioOptimizer:
                 deferral = max(0, bp.year - _plan_base_year)
                 r = self.engine.evaluate(proj, deferral_years=deferral)
                 net_values[i, t] = r["net_value_COP"]
+                repl_flows[(i, t)] = _replacement_flows(r, bp.year)
+                price_factor[(i, t)] = _deferred_capex_factor(proj, r)
                 proj.execution_year = original_exec
 
         # ── Función objetivo: minimizar negativo del Net Value ──
@@ -6129,9 +6391,30 @@ class PortfolioOptimizer:
                 for s in range(n_years):
                     t_rel = t - s   # posición relativa dentro de la construcción
                     if 0 <= t_rel < n_years and capex_matrix[i, t_rel] > 0:
-                        row[i * n_years + s] += capex_matrix[i, t_rel]
+                        row[i * n_years + s] += (capex_matrix[i, t_rel]
+                                                 * price_factor[(i, s)])
+                # D-25: las reposiciones compiten por el cupo del año en que ocurren
+                for s in range(n_years):
+                    row[i * n_years + s] += repl_flows[(i, s)].get(bp.year, 0.0)
             A_rows.append(row)
             b_up.append(bp.budget_COP)
+            b_lo.append(-np.inf)
+
+        # D-26/D-27: cupo de lo que se gasta después del plan
+        _last_year = max(bp.year for bp in budget_periods)
+        post_flows = {
+            (i, s): _post_plan_flows(projects[i], budget_periods[s].year,
+                                     price_factor[(i, s)], flows, _last_year)
+            for (i, s), flows in repl_flows.items()}
+        post_budgets = _post_plan_budgets(
+            self.engine.config, {bp.year: bp.budget_COP for bp in budget_periods},
+            post_flows.values())
+        for year, cap in post_budgets.items():
+            row = np.zeros(n_vars)
+            for (i, s), flows in post_flows.items():
+                row[i * n_years + s] += flows.get(year, 0.0)
+            A_rows.append(row)
+            b_up.append(cap)
             b_lo.append(-np.inf)
 
         # Restricción 2 & 3: Unicidad (discrecional ≤1, no-discrecional =1)
@@ -6213,6 +6496,7 @@ class PortfolioOptimizer:
         selected, postponed = [], []
         total_nv = 0.0
         total_capex = 0.0
+        post_util: dict = {}
 
         if result.success:
             x = result.x.reshape(n_proj, n_years)
@@ -6221,36 +6505,43 @@ class PortfolioOptimizer:
                 for t, bp in enumerate(budget_periods):
                     if x[i, t] > 0.5:
                         nv = net_values[i, t]
+                        spend = capex_arr[i] * price_factor[(i, t)]   # D-27
                         selected.append({
                             "project_id": proj.id,
                             "project_name": proj.name,
                             "year": bp.year,
                             "net_value_COP": nv,
-                            "capex_COP": capex_arr[i],
-                            "vei": nv / capex_arr[i] if capex_arr[i] > 0 else 0
+                            "capex_COP": spend,
+                            "vei": nv / spend if spend > 0 else 0,
+                            "replacement_schedule": _replacement_report(
+                                repl_flows[(i, t)], year_map),
                         })
                         total_nv += nv
-                        total_capex += capex_arr[i]
+                        total_capex += spend
                         assigned.add(proj.id)
             for proj in projects:
                 if proj.id not in assigned:
                     postponed.append({
                         "project_id": proj.id,
                         "project_name": proj.name,
-                        "reason": "Sin cupo presupuestal en el horizonte"
+                        "reason": _motivo_alternativa_no_elegida(
+                            proj, projects, selected,
+                            "Sin cupo presupuestal en el horizonte"),
                     })
             selected.sort(key=lambda x: x["net_value_COP"], reverse=True)
+            post_util = {
+                year: {"available_COP": cap,
+                       "used_COP": sum(f.get(year, 0.0) for (i, s), f in post_flows.items()
+                                       if x[i, s] > 0.5)}
+                for year, cap in post_budgets.items()}
 
-        # Las descartadas por EAV se conocen ANTES de correr el solver — se
-        # reportan sin importar si este tuvo éxito o no. Si quedaran dentro
-        # del `if result.success:` de arriba, un solve infactible las haría
-        # desaparecer en silencio, contradiciendo la garantía de la sección
-        # 6 del spec ("no desaparecen en silencio, se reportan con la razón").
-        for descartada, ganadora in _preselect_descartados:
+        # Las hermanas de una protegida se conocen antes del solver: se
+        # reportan aunque este resulte infactible.
+        for descartada, protegida in _grupo_descartados:
             postponed.append({
                 "project_id": descartada.id,
                 "project_name": descartada.name,
-                "reason": f"Descartada por EAV frente a {ganadora.id}",
+                "reason": f"Descartada: {protegida.id} del mismo grupo está protegida",
             })
 
         return PortfolioResult(
@@ -6260,7 +6551,8 @@ class PortfolioOptimizer:
             total_capex=total_capex,
             solver_status=(normalize_solver_status(result.message)
                            if result.success else "INFEASIBLE"),
-            config_version=self._meta.get("version", "?")
+            config_version=self._meta.get("version", "?"),
+            post_plan_utilization=post_util,
         )
 
     def print_portfolio_report(self, result: PortfolioResult,
@@ -6279,7 +6571,9 @@ class PortfolioOptimizer:
 
         for bp in budget_periods:
             projs = by_year.get(bp.year, [])
-            used = sum(p["capex_COP"] for p in projs)
+            used = sum(p["capex_COP"] for p in projs) + sum(
+                x["capex_COP"] for s in result.selected
+                for x in s.get("replacement_schedule", []) if x["year"] == bp.year)
             pct = used/bp.budget_COP*100 if bp.budget_COP > 0 else 0
             print(c(f"  Vigencia {bp.year} — Cupo: {cop(bp.budget_COP)} | "
                     f"Usado: {cop(used)} ({pct:.1f}%)", Colors.BOLD))
@@ -7005,6 +7299,9 @@ class EnterprisePortfolioResult:
     antes de que el MILP asigne el cupo discrecional."""
 
     # ── TOTEX ───────────────────────────────────────────────────────
+    post_plan_utilization: Dict[int, dict] = field(default_factory=dict)
+    """D-26/D-27: {año posterior al plan: {used_COP, available_COP}}."""
+
     totex_utilization: Dict[int, dict] = field(default_factory=dict)
     """{year: {capex_COP, opex_npv_COP, totex_COP, budget_COP, pct}}
     Desglose TOTEX = CAPEX + NPV(OPEX) por vigencia.
@@ -7516,9 +7813,11 @@ class EnterpriseOptimizer:
                     f"Modo Silo: no hay proyectos para la BU '{bu_filter}'. "
                     "Verifica el portafolio cargado.")
 
-        # Preselección por EAV: reduce cada grupo de exclusión a una sola
-        # alternativa ANTES de construir cualquier matriz.
-        projects, _preselect_descartados = _preselect_by_eav(projects, self.engine)
+        # D-22: todas las alternativas llegan al MILP; solo salen las hermanas
+        # de una alternativa protegida (incluida la ya iniciada según actuals).
+        projects, _grupo_descartados = _resolve_exclusion_groups(
+            projects,
+            started_ids={a.project_id for a in (actuals or []) if a.pct_complete > 0})
 
         # ── Continuous Planning — clasificar actuals ────────────────
         # Referencia: RFI §5 fila 143 — planificación continua y re-optimización.
@@ -7543,6 +7842,13 @@ class EnterpriseOptimizer:
         vnt   = [[0.0]*T for _ in range(n)]     # vnt[i][t]
         capex_matrix = [[0.0]*T for _ in range(n)]  # capex real por vigencia
         pm_req = [0.0]*n                          # persona-mes por proyecto
+        repl = [[{} for _ in range(T)] for _ in range(n)]  # D-25: reposiciones
+        price_factor = [[1.0]*T for _ in range(n)]         # D-26: inflación inicial
+
+        # Las declaraciones de vida útil se validan antes: más abajo un fallo de
+        # evaluate() se convierte en penalización y quedaría oculto.
+        for proj in projects:
+            self.engine._service_years(proj, proj.analysis_horizon_years)
 
         for i, proj in enumerate(projects):
             cap_total = proj.costs.capex_COP
@@ -7580,6 +7886,8 @@ class EnterpriseOptimizer:
                 try:
                     r = self.engine.evaluate(proj, deferral_years=deferral)
                     vnt[i][t] = r["net_value_COP"]
+                    repl[i][t] = _replacement_flows(r, period.year)
+                    price_factor[i][t] = _deferred_capex_factor(proj, r)
                 except Exception:
                     vnt[i][t] = -cap_total  # penalización si falla
                 proj.execution_year = original
@@ -7604,12 +7912,19 @@ class EnterpriseOptimizer:
                     cy       = max(1, proj.construction_years)
                     exec_yr  = proj.execution_year
                     end_yr   = exec_yr + cy - 1         # último año de construcción
+                    _perfil  = getattr(proj.costs, "capex_by_year", None)
+                    if _perfil:
+                        _decl  = proj.declared_execution_year or exec_yr
+                        end_yr = max(_perfil) + exec_yr - _decl
                     rem_yrs  = max(1, sum(
                         1 for yr in years if base_year <= yr <= end_yr))
                     etc_per_yr = evm.etc_COP / rem_yrs
                     for t in range(T):
                         yr = years[t]
                         capex_matrix[i][t] = etc_per_yr if base_year <= yr <= end_yr else 0.0
+                    if not any(capex_matrix[i]):
+                        # Obra atrasada: el saldo se carga en la primera vigencia
+                        capex_matrix[i][0] = evm.etc_COP
 
         # ── Modelo PuLP ───────────────────────────────────────────────────────
         prob = pulp.LpProblem("EPM_AIP_Enterprise", pulp.LpMaximize)
@@ -7640,9 +7955,19 @@ class EnterpriseOptimizer:
         # reanclaba al candidato s que el MILP está probando: un proyecto
         # con capex_by_year solo podía "verse" gastando en los años
         # calendario literales que el analista escribió.
+        for i in _in_progress_idxs:
+            price_factor[i] = [1.0]*T        # obra en curso: ya contratada
+        initial = {}                         # D-26: (i, s, t) → inversión inicial
+        # D-28: el saldo de las obras en curso es irrevocable y se consume en su
+        # vigencia, haya o no un candidato dentro del plan. Se multiplica por una
+        # variable fija en 1 para que el solver vea la infactibilidad.
+        committed_etc = pulp.LpVariable("saldo_obras_en_curso", 1, 1)
+        etc_t = [sum(capex_matrix[i][t] for i in _in_progress_idxs) for t in range(T)]
         for t, period in enumerate(periods):
-            expr = []
+            expr = [etc_t[t] * committed_etc] if etc_t[t] > 0 else []
             for i in range(n):
+                if i in _in_progress_idxs:
+                    continue
                 proj = projects[i]
                 cy = max(1, proj.construction_years)
                 cap_by_year = getattr(proj.costs, 'capex_by_year', {}) or {}
@@ -7660,11 +7985,29 @@ class EnterpriseOptimizer:
                     else:
                         t_rel = t - s
                         coef = proj.costs.capex_COP / cy if 0 <= t_rel < cy else 0.0
+                    coef *= price_factor[i][s]
+                    initial[(i, s, t)] = coef
+                    coef += repl[i][s].get(years[t], 0.0)   # D-25
                     if coef > 0:
                         expr.append(coef * x[i][s])
             if expr:
                 prob += (pulp.lpSum(expr) <= period.budget_COP,
                          f"Presupuesto_{period.year}")
+
+        # D-26/D-27: cupo de lo que se gasta después del plan
+        _last_year = max(years)
+        post_flows = [[
+            {y: v for y, v in repl[i][s].items() if y > _last_year}
+            if i in _in_progress_idxs else      # ETC ya cargado dentro del plan
+            _post_plan_flows(projects[i], years[s], price_factor[i][s], repl[i][s], _last_year)
+            for s in range(T)] for i in range(n)]
+        post_budgets = _post_plan_budgets(
+            self.config, {p.year: p.budget_COP for p in periods},
+            (f for row in post_flows for f in row))
+        for year, cap in post_budgets.items():
+            expr = [post_flows[i][s][year] * x[i][s]
+                    for i in range(n) for s in range(T) if post_flows[i][s].get(year, 0.0) > 0]
+            prob += (pulp.lpSum(expr) <= cap, f"Presupuesto_post_{year}")
 
         # ── R2: Unicidad — cada proyecto a lo sumo en una vigencia ───────────
         # NOTA: se añade índice i para garantizar nombres únicos incluso si
@@ -7796,7 +8139,7 @@ class EnterpriseOptimizer:
                 safe_bu = "".join(c if c.isalnum() else "_" for c in bu_key)
                 # Suma de CAPEX asignado a proyectos de esta BU en todo el horizonte
                 capex_bu_expr = pulp.lpSum(
-                    projects[i].costs.capex_COP * x[i][t]
+                    _capex_total(projects[i]) * price_factor[i][t] * x[i][t]
                     for i in bu_indices
                     for t in range(T)
                 )
@@ -8021,7 +8364,7 @@ class EnterpriseOptimizer:
                 tb = getattr(period, "totex_budget_COP", None)
                 if tb is None:
                     continue
-                totex_expr = []
+                totex_expr = [etc_t[t] * committed_etc] if etc_t[t] > 0 else []
                 for i, proj in enumerate(projects):
                     cy = max(1, proj.construction_years)
                     cap_by_year = getattr(proj.costs, 'capex_by_year', {}) or {}
@@ -8041,13 +8384,19 @@ class EnterpriseOptimizer:
                         # único candidato, igual que capex_matrix.
                         capex_this = sum(cap_by_year.values())
                     else:
-                        capex_this = proj.costs.capex_COP / cy
+                        capex_this = proj.costs.capex_COP / cy * price_factor[i][t]
                     opex_npv = (getattr(proj.costs, "opex_incremental_COP_year", 0.0)
                                 * _npv_factor)
+                    if i in _in_progress_idxs:
+                        capex_this = 0.0     # D-28: ya cargado como saldo
                     totex_i = capex_this + opex_npv
                     if totex_i > 0:
                         # Sólo suma TOTEX en la vigencia de inicio (s=t)
                         totex_expr.append(totex_i * x[i][t])
+                    # D-25: reposiciones que caen en esta vigencia, de cualquier arranque
+                    for s in range(T):
+                        if repl[i][s].get(period.year, 0.0) > 0:
+                            totex_expr.append(repl[i][s][period.year] * x[i][s])
                 if totex_expr:
                     prob += (pulp.lpSum(totex_expr) <= tb,
                              f"R12_TOTEX_{period.year}")
@@ -8122,8 +8471,7 @@ class EnterpriseOptimizer:
                         # valor en vez del total del perfil deja "selected"
                         # con capex_COP=0 para un proyecto que el motor sí
                         # contabilizó bien internamente.
-                        _cap_by_year_rep = getattr(proj.costs, 'capex_by_year', {}) or {}
-                        cap_total = sum(_cap_by_year_rep.values()) if _cap_by_year_rep else proj.costs.capex_COP
+                        cap_total = _capex_total(proj) * price_factor[i][t]   # D-27
                         # Info de precedencia para el reporte
                         prec_id = getattr(proj, "precedent_project_id", "")
                         lag_yr  = getattr(proj, "min_lag_years", 0)
@@ -8165,6 +8513,7 @@ class EnterpriseOptimizer:
                             # ── Metadata ───────────────────────────
                             "asset_id": getattr(proj, "asset_id", ""),
                             "exclusion_group_id": getattr(proj, "exclusion_group_id", None),
+                            "replacement_schedule": _replacement_report(repl[i][t], year_idx),
                         })
                         total_nv += nv
                         total_capex += cap_total
@@ -8175,21 +8524,22 @@ class EnterpriseOptimizer:
                     postponed.append({
                         "project_id":   proj.id,
                         "project_name": proj.name,
-                        "reason":       "Sin cupo (presupuesto, personal o riesgo)",
+                        "reason":       _motivo_alternativa_no_elegida(
+                            proj, projects, selected,
+                            "Sin cupo (presupuesto, personal o riesgo)"),
                         "exclusion_group_id": getattr(proj, "exclusion_group_id", None),
                         "asset_id": getattr(proj, "asset_id", ""),
                     })
 
         selected.sort(key=lambda r: r["net_value_COP"], reverse=True)
 
-        # Las descartadas por EAV se conocen ANTES de correr el solver — se
-        # reportan sin importar si este tuvo éxito o no (spec sección 6:
-        # "no desaparecen en silencio, se reportan con la razón").
-        for descartada, ganadora in _preselect_descartados:
+        # Las hermanas de una protegida se conocen antes del solver: se
+        # reportan aunque este resulte infactible.
+        for descartada, protegida in _grupo_descartados:
             postponed.append({
                 "project_id": descartada.id,
                 "project_name": descartada.name,
-                "reason": f"Descartada por EAV frente a {ganadora.id}",
+                "reason": f"Descartada: {protegida.id} del mismo grupo está protegida",
                 "exclusion_group_id": getattr(descartada, "exclusion_group_id", None),
                 "asset_id": getattr(descartada, "asset_id", ""),
             })
@@ -8198,12 +8548,11 @@ class EnterpriseOptimizer:
         budget_util, resource_util, risk_util = {}, {}, {}
         if prob.status == 1:
             for t, period in enumerate(periods):
-                used_cap = sum(
-                    capex_matrix[i][t]
-                    for i in range(n)
-                    for s in range(T)
-                    if pulp.value(x[i][s]) is not None and pulp.value(x[i][s]) > 0.5 and s == t
-                )
+                # D-26/D-28: la utilización sigue el mismo calendario que el cupo
+                used_cap = etc_t[t] + sum(
+                    initial.get((i, s, t), 0.0)
+                    for i in range(n) for s in range(T)
+                    if (pulp.value(x[i][s]) or 0) > 0.5)
                 used_pm = sum(
                     pm_req[i]
                     for i in range(n)
@@ -8212,7 +8561,13 @@ class EnterpriseOptimizer:
                         for t2 in [t]
                     )
                 )
+                used_repl = sum(
+                    repl[i][s].get(period.year, 0.0)
+                    for i in range(n) for s in range(T)
+                    if (pulp.value(x[i][s]) or 0) > 0.5)
+                used_cap += used_repl
                 budget_util[period.year] = {
+                    "replacement_COP": used_repl,
                     "used_COP":      used_cap,
                     "available_COP": period.budget_COP,
                     "pct":           used_cap / period.budget_COP * 100 if period.budget_COP > 0 else 0,
@@ -8226,6 +8581,15 @@ class EnterpriseOptimizer:
                 risk_util[period.year] = {
                     "max_COP": period.max_risk_COP if period.max_risk_COP < float('inf') else None,
                 }
+
+        post_util = {}
+        if prob.status == 1:
+            post_util = {
+                year: {"available_COP": cap,
+                       "used_COP": sum(post_flows[i][s].get(year, 0.0)
+                                       for i in range(n) for s in range(T)
+                                       if (pulp.value(x[i][s]) or 0) > 0.5)}
+                for year, cap in post_budgets.items()}
 
         # ── Frontera eficiente ────────────────────────────────────────────────
         # Se calcula ANTES del precio sombra porque es su fuente correcta.
@@ -8290,7 +8654,7 @@ class EnterpriseOptimizer:
                     "business_unit": proj.business_unit,
                     "status":        "COMPLETADO",
                     "ac_COP":        act.ac_COP if act else 0.0,
-                    "capex_plan_COP":proj.costs.capex_COP,
+                    "capex_plan_COP":_capex_total(proj),
                     "pct_complete":  1.0,
                 }
                 if evm:
@@ -8325,7 +8689,7 @@ class EnterpriseOptimizer:
                 _eac_t = sum(r.eac_COP for r in _all_evm)
                 _n_planned = len(_actual_map) - len(_completed_idxs) - len(_in_progress_idxs)
                 _capex_freed = sum(
-                    projects[i].costs.capex_COP for i in _completed_idxs
+                    _capex_total(projects[i]) for i in _completed_idxs
                 )
                 _actuals_summary = {
                     "n_total":              len(_actual_map),
@@ -8338,7 +8702,7 @@ class EnterpriseOptimizer:
                     "eac_total_COP":        _eac_t,
                     "capex_freed_COP":      _capex_freed,
                     "budget_variance_COP":  _eac_t - sum(
-                        p.costs.capex_COP for i, p in enumerate(projects)
+                        _capex_total(p) for i, p in enumerate(projects)
                         if i in _completed_idxs or i in _in_progress_idxs),
                 }
 
@@ -8398,13 +8762,13 @@ class EnterpriseOptimizer:
             # Si está en el portafolio final
             for sel_item in selected:
                 if sel_item["project_id"] == proj.id:
-                    _capex_committed += proj.costs.capex_COP
+                    _capex_committed += sel_item["capex_COP"]
                     _committed_projects_list.append({
                         "project_id": proj.id,
                         "project_name": proj.name,
                         "business_unit": proj.business_unit,
                         "year": sel_item.get("year"),
-                        "capex_COP": proj.costs.capex_COP,
+                        "capex_COP": sel_item["capex_COP"],
                         "committed_year": getattr(proj, "committed_year", 0),
                     })
                     break
@@ -8422,16 +8786,21 @@ class EnterpriseOptimizer:
         _totex_util: Dict[int, dict] = {}
         if prob.status == 1:
             for t, period in enumerate(periods):
-                _cap_t = 0.0
+                _cap_t = etc_t[t]
                 _opex_npv_t = 0.0
                 for i in range(n):
                     val = pulp.value(x[i][t])
                     if val is not None and val > 0.5:
-                        _cap_t += capex_matrix[i][t]
+                        if i not in _in_progress_idxs:
+                            _cap_t += capex_matrix[i][t] * price_factor[i][t]
                         _opex_npv_t += (
                             getattr(projects[i].costs, "opex_incremental_COP_year", 0.0)
                             * _npv_factor
                         )
+                _cap_t += sum(
+                    repl[i][s].get(period.year, 0.0)
+                    for i in range(n) for s in range(T)
+                    if (pulp.value(x[i][s]) or 0) > 0.5)
                 tb = getattr(period, "totex_budget_COP", None)
                 _totex_util[period.year] = {
                     "capex_COP":   _cap_t,
@@ -8464,6 +8833,7 @@ class EnterpriseOptimizer:
             solve_time_s=solve_time,
             config_version=self._meta.get("version", "4.3"),
             budget_utilization=budget_util,
+            post_plan_utilization=post_util,
             resource_utilization=resource_util,
             risk_utilization=risk_util,
             shadow_prices=shadow_prices,
@@ -8640,11 +9010,14 @@ class EnterpriseOptimizer:
         npv_f  = ((1 - (1 + wacc) ** -horiz) / wacc if wacc > 0 else float(horiz))
 
         # TOTEX baseline: suma de (CAPEX + OPEX_NPV) de todos los proyectos
-        baseline_totex = sum(
-            p.costs.capex_COP
-            + getattr(p.costs, "opex_incremental_COP_year", 0.0) * npv_f
-            for p in projects
-        )
+        # Un grupo de alternativas excluyentes aporta solo la de mayor TOTEX.
+        por_necesidad: dict = {}
+        for p in projects:
+            clave = getattr(p, "exclusion_group_id", None) or id(p)
+            totex = (p.costs.capex_COP
+                     + getattr(p.costs, "opex_incremental_COP_year", 0.0) * npv_f)
+            por_necesidad[clave] = max(por_necesidad.get(clave, totex), totex)
+        baseline_totex = sum(por_necesidad.values())
         if baseline_totex <= 0:
             return []
 
@@ -10870,6 +11243,17 @@ _COL_ALIASES: Dict[str, List[str]] = {
     # ── VNT / VEI ─────────────────────────────────────────────────────────────
     "net_value": ["net_value","vnt","valor neto","net_value_mm","vnt_mm"],
     "vei":       ["vei","value_efficiency_index","indice_eficiencia"],
+    "asset_life_years": [
+        "asset_life_years","vida util","vida útil","vida_util",
+        "vida util (años)","vida útil (años)",
+    ],
+    "need_continues": [
+        "need_continues","necesidad continua","necesidad continúa",
+        "necesidad_continua",
+    ],
+    "renews_asset": [
+        "renews_asset","renueva activo","renueva_activo",
+    ],
     # ── Timing ────────────────────────────────────────────────────────────────
     "construction_years": [
         "construction_years","cy","años construccion","años_construccion",
@@ -11354,6 +11738,22 @@ class PortfolioLoader:
             proj.min_lag_years = min_lag
             proj.mutual_exclusion_ids = mutex_list
             proj.exclusion_group_id   = excl_grp or None
+            proj.asset_life_years     = max(0, _yr("asset_life_years", 0))
+
+            def _si_no(field):
+                v = str(g(field) or "").strip().lower()
+                if v in ("true", "1", "yes", "sí", "si", "verdadero", "x"): return True
+                if v in ("false", "0", "no", "falso"): return False
+                return None
+
+            proj.need_continues = _si_no("need_continues")
+            if _si_no("renews_asset"):
+                for _comp in proj.risk_components:
+                    _comp.renews_asset = True
+            if proj.asset_life_years > 0 and proj.need_continues is None:
+                warnings.append(
+                    f"⚠ Fila {idx+2} ({pid}): tiene vida útil pero falta need_continues "
+                    f"(«necesidad continua»: sí/no). No se podrá evaluar sin declararlo.")
             proj.asset_id             = asset_id_raw
             projects.append(proj)
 
