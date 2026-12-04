@@ -3,7 +3,7 @@ import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
 from epm_formulas import compile_formula, FormulaError
-from epm_value_library import (Assignment, Framework, Price, Question,
+from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
                                ValueModel, framework_from_dict, framework_to_dict, validate)
 
 
@@ -72,6 +72,78 @@ class Marco(unittest.TestCase):
         for formula in ("delta / 2", "delta / P", "delta / max(delta, 1)"):
             fw = _fw(); fw.models["TyD.VD-1-A"].formula = formula
             self.assertEqual(validate(fw), [], formula)
+
+
+ana = Actor("ana")
+luis = Actor("luis", can_approve=True)
+
+
+class Versiones(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.s = FrameworkStore(Path(self.tmp.name))
+        self.s.initialize(_fw(), luis)
+
+    def test_ciclo_completo(self):
+        d = self.s.create_draft(1, ana); f = self.s.load_draft(d)
+        f.prices["VD-1-A"].value = 400000.0; self.s.save_draft(d, f, ana)
+        self.s.propose(d, ana, "actualiza XM"); self.assertEqual(self.s.status(d), "propuesto")
+        self.assertEqual(self.s.approve(d, luis), 2)
+        self.assertEqual(self.s.load(1).prices["VD-1-A"].value, 335000.0)
+        self.assertEqual(self.s.load(2).prices["VD-1-A"].value, 400000.0)
+        self.assertEqual(self.s.active().version, 1)
+        self.s.set_active(2, luis); self.assertEqual(self.s.active().version, 2)
+        self.assertIn("actualiza XM", str(self.s.log()))
+        self.assertIn("335000.0 -> 400000.0", str(self.s.log()))
+        self.assertEqual(self.s.status(d), "publicado")
+        with self.assertRaises(ValueError):
+            self.s.save_draft(d, f, ana)
+
+    def test_permisos(self):
+        d = self.s.create_draft(1, luis); self.s.propose(d, luis, "x")
+        with self.assertRaises(PermissionError): self.s.approve(d, luis)
+        with self.assertRaises(PermissionError): self.s.approve(d, ana)
+        with self.assertRaises(PermissionError): self.s.reject(d, ana, "no")
+        with self.assertRaises(PermissionError): self.s.revert(1, ana, "x")
+        with self.assertRaises(PermissionError): self.s.set_active(1, ana)
+
+    def test_modificar_propuesta_vuelve_a_borrador(self):
+        d = self.s.create_draft(1, ana); self.s.propose(d, ana, "x")
+        self.s.save_draft(d, self.s.load_draft(d), ana)
+        self.assertEqual(self.s.status(d), "borrador")
+        with self.assertRaises(ValueError): self.s.approve(d, luis)
+
+    def test_devolver_exige_comentario(self):
+        d = self.s.create_draft(1, ana); self.s.propose(d, ana, "x")
+        with self.assertRaises(ValueError): self.s.reject(d, luis, "")
+        self.s.reject(d, luis, "falta fuente")
+        self.assertEqual(self.s.status(d), "borrador")
+
+    def test_no_se_propone_invalido_ni_sin_motivo(self):
+        d = self.s.create_draft(1, ana)
+        with self.assertRaises(ValueError): self.s.propose(d, ana, " ")
+        f = self.s.load_draft(d); f.prices.clear(); self.s.save_draft(d, f, ana)
+        with self.assertRaises(ValueError): self.s.propose(d, ana, "x")
+
+    def test_borrador_atrasado_no_pisa(self):
+        a, b = self.s.create_draft(1, ana), self.s.create_draft(1, ana)
+        for d in (a, b): self.s.propose(d, ana, "x")
+        self.s.approve(a, luis)
+        with self.assertRaises(ValueError): self.s.approve(b, luis)
+
+    def test_revertir_crea_version_nueva(self):
+        d = self.s.create_draft(1, ana); self.s.propose(d, ana, "x"); self.s.approve(d, luis)
+        self.assertEqual(self.s.revert(1, luis, "error"), 3)
+        self.assertEqual(self.s.versions(), [1, 2, 3])
+
+    def test_identificador_de_borrador_no_sale_de_la_carpeta(self):
+        with self.assertRaises(ValueError): self.s.load_draft("../index")
+
+    def test_indice_danado_o_ausente(self):
+        (Path(self.tmp.name) / "index.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(ValueError): self.s.active()
+        with self.assertRaises(FileNotFoundError): FrameworkStore(Path(self.tmp.name) / "no").active()
 
 
 if __name__ == "__main__":

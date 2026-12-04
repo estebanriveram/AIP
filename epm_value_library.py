@@ -7,8 +7,14 @@ from __future__ import annotations
 
 import ast
 import itertools
+import json
 import math
+import os
+import re
+import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from epm_formulas import FormulaError, compile_formula
@@ -186,3 +192,206 @@ def validate(fw: Framework) -> list:
             if not _numero(w) or w < 0:
                 err.append(f"{bu}/{vd}: peso de reto invalido.")
     return err
+
+
+# ── Versiones y aprobacion ───────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Actor:
+    """Usuario admin. `can_approve` habilita aprobar, publicar y revertir."""
+    user_id: str
+    can_approve: bool = False
+
+
+def _ahora() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _leer(ruta: Path) -> dict:
+    return json.loads(ruta.read_text(encoding="utf-8"))
+
+
+def _escribir(ruta: Path, datos: dict) -> None:
+    tmp = ruta.with_suffix(".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, ruta)
+
+
+def _cambios(antes: Framework, despues: Framework) -> list:
+    out = []
+    for code in sorted(set(antes.prices) | set(despues.prices)):
+        a, b = antes.prices.get(code), despues.prices.get(code)
+        if a != b:
+            out.append(f"precio {code}: {a.value if a else '-'} -> {b.value if b else '-'}")
+    for mid in sorted(set(antes.models) | set(despues.models)):
+        a, b = antes.models.get(mid), despues.models.get(mid)
+        if a != b:
+            out.append(f"modelo {mid}: {a.formula if a else '-'} -> {b.formula if b else '-'}")
+    pa = {(x.model_id, x.bu): x.weight for x in antes.assignments}
+    pb = {(x.model_id, x.bu): x.weight for x in despues.assignments}
+    for k in sorted(set(pa) | set(pb)):
+        if pa.get(k) != pb.get(k):
+            out.append(f"asignacion {k[0]} en {k[1]}: {pa.get(k, '-')} -> {pb.get(k, '-')}")
+    for bu in sorted(set(antes.reto_weights) | set(despues.reto_weights)):
+        a, b = antes.reto_weights.get(bu, {}), despues.reto_weights.get(bu, {})
+        if a != b:
+            out.append(f"pesos de reto {bu}: {a} -> {b}")
+    return out
+
+
+def _exigir_motivo(texto: str) -> str:
+    if not (texto or "").strip():
+        raise ValueError("Se requiere un motivo o comentario.")
+    return texto.strip()
+
+
+def _exigir_aprobador(actor: Actor) -> None:
+    if not actor.can_approve:
+        raise PermissionError(f"{actor.user_id} no tiene permiso de aprobar.")
+
+
+class FrameworkStore:
+    """Versiones publicadas (inmutables), borradores y bitacora en disco."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+
+    # lectura
+    def _ruta_version(self, v: int) -> Path:
+        return self.root / "versions" / f"v{int(v):04d}.json"
+
+    def _ruta_borrador(self, draft_id: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{12}", draft_id or ""):
+            raise ValueError(f"Identificador de borrador invalido: {draft_id!r}")
+        return self.root / "drafts" / f"{draft_id}.json"
+
+    def _indice(self) -> dict:
+        d = _leer(self.root / "index.json")
+        if not isinstance(d, dict) or "active" not in d or "log" not in d:
+            raise ValueError(f"Indice del marco de valor invalido en {self.root}")
+        return d
+
+    def versions(self) -> list:
+        return sorted(int(p.stem[1:]) for p in (self.root / "versions").glob("v*.json"))
+
+    def load(self, version: int) -> Framework:
+        fw = framework_from_dict(_leer(self._ruta_version(version)))
+        errores = validate(fw)
+        if errores:
+            raise ValueError(f"La version {version} no es valida: {errores[:3]}")
+        return fw
+
+    def active(self) -> Framework:
+        return self.load(self._indice()["active"])
+
+    def log(self) -> list:
+        return self._indice()["log"]
+
+    def load_draft(self, draft_id: str) -> Framework:
+        return framework_from_dict(_leer(self._ruta_borrador(draft_id))["framework"])
+
+    def status(self, draft_id: str) -> str:
+        return _leer(self._ruta_borrador(draft_id))["status"]
+
+    # escritura
+    def _anotar(self, indice: dict, actor: Actor, accion: str, **extra) -> None:
+        indice["log"].append({"quien": actor.user_id, "cuando": _ahora(), "accion": accion, **extra})
+        _escribir(self.root / "index.json", indice)
+
+    def _publicar(self, fw: Framework) -> None:
+        errores = validate(fw)
+        if errores:
+            raise ValueError(f"No se puede publicar: {errores}")
+        with open(self._ruta_version(fw.version), "x", encoding="utf-8") as f:
+            json.dump(framework_to_dict(fw), f, ensure_ascii=False, indent=1)
+
+    def initialize(self, fw: Framework, actor: Actor) -> int:
+        (self.root / "versions").mkdir(parents=True, exist_ok=True)
+        (self.root / "drafts").mkdir(parents=True, exist_ok=True)
+        if self.versions():
+            raise ValueError(f"El marco ya esta inicializado en {self.root}")
+        fw.version = 1
+        self._publicar(fw)
+        self._anotar({"active": 1, "log": []}, actor, "inicializar", version=1)
+        return 1
+
+    def set_active(self, version: int, actor: Actor) -> None:
+        _exigir_aprobador(actor)
+        self.load(version)
+        indice = self._indice()
+        indice["active"] = int(version)
+        self._anotar(indice, actor, "marcar vigente", version=int(version))
+
+    def create_draft(self, from_version: int, actor: Actor) -> str:
+        fw = self.load(from_version)
+        draft_id = uuid.uuid4().hex[:12]
+        (self.root / "drafts").mkdir(parents=True, exist_ok=True)
+        _escribir(self._ruta_borrador(draft_id), {
+            "base": from_version, "status": "borrador", "autor": actor.user_id,
+            "framework": framework_to_dict(fw)})
+        self._anotar(self._indice(), actor, "crear borrador", borrador=draft_id, base=from_version)
+        return draft_id
+
+    def _borrador(self, draft_id: str, estados: tuple) -> dict:
+        d = _leer(self._ruta_borrador(draft_id))
+        if d["status"] not in estados:
+            raise ValueError(f"El borrador {draft_id} esta '{d['status']}'.")
+        return d
+
+    def save_draft(self, draft_id: str, fw: Framework, actor: Actor) -> None:
+        d = self._borrador(draft_id, ("borrador", "propuesto"))
+        d["framework"] = framework_to_dict(fw)
+        d["status"] = "borrador"
+        d.pop("propuso", None)
+        _escribir(self._ruta_borrador(draft_id), d)
+        self._anotar(self._indice(), actor, "guardar borrador", borrador=draft_id)
+
+    def propose(self, draft_id: str, actor: Actor, reason: str) -> None:
+        reason = _exigir_motivo(reason)
+        d = self._borrador(draft_id, ("borrador",))
+        errores = validate(framework_from_dict(d["framework"]))
+        if errores:
+            raise ValueError(f"El borrador tiene errores: {errores}")
+        d.update(status="propuesto", propuso=actor.user_id, motivo=reason)
+        _escribir(self._ruta_borrador(draft_id), d)
+        self._anotar(self._indice(), actor, "proponer", borrador=draft_id, motivo=reason)
+
+    def approve(self, draft_id: str, actor: Actor) -> int:
+        _exigir_aprobador(actor)
+        d = self._borrador(draft_id, ("propuesto",))
+        if d["propuso"] == actor.user_id:
+            raise PermissionError("Quien propone no puede aprobar.")
+        ultima = max(self.versions())
+        if d["base"] != ultima:
+            raise ValueError(f"El borrador parte de la version {d['base']} y ya existe la {ultima}: "
+                             "debe rehacerse sobre la ultima.")
+        fw = framework_from_dict(d["framework"])
+        fw.version = ultima + 1
+        cambios = _cambios(self.load(ultima), fw)
+        self._publicar(fw)
+        d["status"] = "publicado"
+        _escribir(self._ruta_borrador(draft_id), d)
+        self._anotar(self._indice(), actor, "aprobar", borrador=draft_id, version=fw.version,
+                     propuso=d["propuso"], motivo=d["motivo"], cambios=cambios)
+        return fw.version
+
+    def reject(self, draft_id: str, actor: Actor, comment: str) -> None:
+        _exigir_aprobador(actor)
+        comment = _exigir_motivo(comment)
+        d = self._borrador(draft_id, ("propuesto",))
+        d["status"] = "borrador"
+        d.pop("propuso", None)
+        _escribir(self._ruta_borrador(draft_id), d)
+        self._anotar(self._indice(), actor, "devolver", borrador=draft_id, motivo=comment)
+
+    def revert(self, version: int, actor: Actor, reason: str) -> int:
+        _exigir_aprobador(actor)
+        reason = _exigir_motivo(reason)
+        ultima = max(self.versions())
+        fw = self.load(version)
+        fw.version = ultima + 1
+        cambios = _cambios(self.load(ultima), fw)
+        self._publicar(fw)
+        self._anotar(self._indice(), actor, "revertir", version=fw.version, a=int(version),
+                     motivo=reason, cambios=cambios)
+        return fw.version
