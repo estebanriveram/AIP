@@ -2,11 +2,11 @@
 import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
-from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config
+from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config, ResourcePeriod, EnterpriseOptimizer, PortfolioOptimizer
 from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
-                               ValueModel, build_drivers, legacy_drivers, migrate_catalog, catalog_retos, framework_from_dict, framework_to_dict, validate)
+                               ValueModel, build_drivers, rebuild, compare_versions, legacy_drivers, migrate_catalog, catalog_retos, framework_from_dict, framework_to_dict, validate)
 
 
 class Formulas(unittest.TestCase):
@@ -288,6 +288,71 @@ class Migracion(unittest.TestCase):
     def test_la_version_1_en_disco_es_la_migracion_del_catalogo(self):
         guardada = FrameworkStore(Path(__file__).parent / "value_framework").load(1)
         self.assertEqual(guardada, self.fw)
+
+
+class VersionUsada(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.e = _motor()
+
+    def proyecto(self, pid="P1", version=1, answers=None, **kw):
+        answers = {"VD-1-A": {"delta": 450.0}} if answers is None else answers
+        p = _make_project(pid=pid, drivers=build_drivers(_fw(), "TyD", answers), **kw)
+        p.framework_version, p.value_answers, p.value_methodology = version, answers, "driver_based"
+        return p
+
+    def caro(self):
+        fw = _fw(); fw.version = 2; fw.prices["VD-1-A"].value = 670000.0
+        return fw
+
+    def ev(self, p):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.e.evaluate(p)
+
+    def test_la_evaluacion_informa_la_version(self):
+        self.assertEqual(self.ev(self.proyecto(version=3))["framework_version"], 3)
+
+    def test_optimizadores_no_mezclan_versiones(self):
+        mezcla = [self.proyecto("A", 1), self.proyecto("B", 2)]
+        periodos = [ResourcePeriod(year=2026, budget_COP=1e12)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for llamada in (lambda ps: EnterpriseOptimizer(config=_cfg()).optimize(ps, periodos, base_year=2026),
+                            lambda ps: PortfolioOptimizer(_cfg()).optimize(ps, periodos, base_year=2026)):
+                with self.assertRaises(ValueError) as c:
+                    llamada(mezcla)
+                self.assertIn("A", str(c.exception)); self.assertIn("B", str(c.exception))
+                llamada([self.proyecto("A", 1), self.proyecto("B", 0)])
+
+    def test_recalcular_no_toca_el_original(self):
+        p = self.proyecto()
+        antes = self.ev(p)["net_value_COP"]
+        n = rebuild(p, self.caro())
+        self.assertGreater(self.ev(n)["net_value_COP"], antes)
+        self.assertEqual((n.framework_version, p.framework_version), (2, 1))
+        self.assertEqual(self.ev(p)["net_value_COP"], antes)
+
+    def test_respuesta_a_medida_inexistente(self):
+        p = self.proyecto(); p.value_answers = {"VD-9-Z": {"delta": 1.0}}
+        with self.assertRaises(ValueError) as c:
+            rebuild(p, self.caro())
+        self.assertIn("VD-9-Z", str(c.exception))
+
+    def test_sin_respuestas_guardadas_no_borra_beneficios(self):
+        p = self.proyecto(); p.value_answers = {}
+        with self.assertRaises(ValueError):
+            rebuild(p, self.caro())
+
+    def test_monto_anual_fijo_no_cambia_con_el_precio(self):
+        p = self.proyecto(); p.value_fixed_cop = {"VD-1-A": 450.0 * 335000.0}
+        sc = rebuild(p, self.caro()).drivers[0].sub_criteria[0]
+        self.assertAlmostEqual(sc.delta_annual * sc.price_per_unit, 450.0 * 335000.0, places=3)
+
+    def test_comparar_versiones(self):
+        malo = self.proyecto("M"); malo.value_answers = {"VD-9-Z": {"delta": 1.0}}
+        filas = compare_versions([self.proyecto("A"), malo], _fw(), self.caro(), self.e)
+        a, m = filas
+        self.assertGreater(a["delta_COP"], 0); self.assertEqual(a["error"], "")
+        self.assertIn("VD-9-Z", m["error"]); self.assertIsNone(m["delta_COP"])
 
 
 if __name__ == "__main__":

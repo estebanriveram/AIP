@@ -6,6 +6,7 @@ cambia aqui.
 from __future__ import annotations
 
 import ast
+import copy
 import itertools
 import json
 import math
@@ -292,6 +293,50 @@ def build_drivers(fw: Framework, bu: str, answers: dict, methodology: str = "dri
         items.append((m.vd_id, m.reto or fw.retos[m.vd_id],
                       fw.reto_weights.get(bu, {}).get(m.vd_id, 1.0), sc))
     return _armar(items)
+
+
+# ── Recalculo y comparacion ──────────────────────────────────────────────────
+
+def rebuild(project, fw: Framework):
+    """Copia del proyecto con los beneficios recalculados con otra version."""
+    respuestas = copy.deepcopy(project.value_answers)
+    if not respuestas and project.drivers:
+        raise ValueError(f"Proyecto '{project.id}': no guarda las respuestas; no se puede "
+                         "recalcular sin perder sus beneficios.")
+    metodo = project.value_methodology or "driver_based"
+    asignados = {fw.models[a.model_id].measure: fw.models[a.model_id]
+                 for a in fw.assignments if a.bu == project.business_unit}
+    for code, monto in project.value_fixed_cop.items():
+        m = asignados.get(code)
+        alias = _alias_lineal(m) if m else None
+        precio = fw.prices[m.prices[alias]].value if alias else 0.0
+        if not precio:
+            raise ValueError(f"Proyecto '{project.id}': la medida {code} tiene un monto fijo y "
+                             f"la version {fw.version} no tiene un modelo lineal con precio.")
+        respuestas[code] = {"delta": monto / precio}
+    nuevo = copy.deepcopy(project)
+    nuevo.drivers = (build_drivers(fw, project.business_unit, respuestas, metodo)
+                     if respuestas else [])
+    nuevo.value_answers = respuestas
+    nuevo.framework_version = fw.version
+    return nuevo
+
+
+def compare_versions(projects: list, fw_a: Framework, fw_b: Framework, engine) -> list:
+    """VNT de cada proyecto con dos versiones. Un proyecto que no se puede recalcular se
+    reporta con su error."""
+    filas = []
+    for p in projects:
+        fila = {"project_id": p.id, "vnt_a_COP": None, "vnt_b_COP": None,
+                "delta_COP": None, "error": ""}
+        try:
+            fila["vnt_a_COP"] = engine.evaluate(rebuild(p, fw_a))["net_value_COP"]
+            fila["vnt_b_COP"] = engine.evaluate(rebuild(p, fw_b))["net_value_COP"]
+            fila["delta_COP"] = fila["vnt_b_COP"] - fila["vnt_a_COP"]
+        except ValueError as e:
+            fila["error"] = str(e)
+        filas.append(fila)
+    return filas
 
 
 # ── Migracion del catalogo del asistente ─────────────────────────────────────

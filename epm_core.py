@@ -2496,6 +2496,15 @@ class ProjectInput:
     El rigor del badge guía al evaluador sobre la calidad del dato."""
 
     # ── D-23: vida útil del activo que crea esta alternativa ───────────
+    framework_version: int = 0
+    """Version del marco de valor con la que se armaron los beneficios (0 = sin biblioteca)."""
+    value_answers: dict = field(default_factory=dict)
+    """{codigo de medida: {variable: valor}} que respondio el analista."""
+    value_methodology: str = ""
+    value_fixed_cop: dict = field(default_factory=dict)
+    """{codigo de medida: COP/año} cuando el monto no depende del precio (perdida esperada
+    evitada de un activo): al recalcular se conserva el monto, no la cantidad."""
+
     asset_life_years: int = 0
     """Vida útil (años en servicio) del activo que deja la alternativa.
     0 = no declarada: no hay residual, reposición ni corte (sin vida por defecto)."""
@@ -4827,6 +4836,7 @@ class ValueEngine:
 
         return {
             "project_id": project.id,
+            "framework_version": project.framework_version,
             "project_name": project.name,
             "business_unit": project.business_unit,
             "investment_type": project.investment_type,
@@ -6190,6 +6200,19 @@ def replacement_demand_by_year(engine, projects: list, base_year: int) -> tuple:
     return demand, errors
 
 
+def _require_single_framework(projects: list) -> None:
+    """Un portafolio se optimiza con una sola version del marco de valor."""
+    por_version: dict = {}
+    for p in projects:
+        v = getattr(p, "framework_version", 0)
+        if v:
+            por_version.setdefault(v, []).append(p.id)
+    if len(por_version) > 1:
+        detalle = "; ".join(f"version {v}: {', '.join(ids)}" for v, ids in sorted(por_version.items()))
+        raise ValueError("El portafolio mezcla versiones del marco de valor. Recalcule los "
+                         f"proyectos con una sola. {detalle}")
+
+
 def _resolve_exclusion_groups(projects: list, started_ids=frozenset()):
     """Prepara los grupos de alternativas (exclusion_group_id) para el MILP.
 
@@ -6287,6 +6310,7 @@ class PortfolioOptimizer:
     def optimize(self, projects: list, budget_periods: list,
                  base_year: int = None) -> PortfolioResult:
 
+        _require_single_framework(projects)
         if not MILP_AVAILABLE:
             return PortfolioResult(
                 [], [], 0, 0,
@@ -7809,6 +7833,7 @@ class EnterpriseOptimizer:
         #   False (default)  → sin frontera TOTEX (comportamiento previo).
     ) -> EnterprisePortfolioResult:
 
+        _require_single_framework(projects)
         if not PULP_OK:
             raise RuntimeError("PuLP no instalado. Ejecuta: pip install pulp")
 
