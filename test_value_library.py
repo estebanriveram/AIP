@@ -2,6 +2,8 @@
 import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
+from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst
+from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
                                ValueModel, framework_from_dict, framework_to_dict, validate)
@@ -144,6 +146,42 @@ class Versiones(unittest.TestCase):
         (Path(self.tmp.name) / "index.json").write_text("{", encoding="utf-8")
         with self.assertRaises(ValueError): self.s.active()
         with self.assertRaises(FileNotFoundError): FrameworkStore(Path(self.tmp.name) / "no").active()
+
+
+def _motor():
+    with contextlib.redirect_stdout(io.StringIO()):
+        return ValueEngine(_cfg())
+
+
+class SerieAnual(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.e = _motor()
+
+    def _sc(self, **kw):
+        return SubCriterionInput(id="x", label="x", type="monetizable", **kw)
+
+    def test_serie_constante_igual_a_anualidad(self):
+        a = self._sc(delta_annual=100.0, price_per_unit=1.0)
+        b = self._sc(annual_series_cop=[100.0] * 150)
+        for h in (1, 10, 40, None):
+            self.assertAlmostEqual(self.e._calc_subcriterion(a, h), self.e._calc_subcriterion(b, h), places=6)
+
+    def test_serie_rampa_y_serie_corta(self):
+        s = self._sc(annual_series_cop=[0.0, 100.0])
+        self.assertAlmostEqual(self.e._calc_subcriterion(s, 2), 100.0 / (1 + self.e.wacc) ** 2)
+        with self.assertRaises(ValueError):
+            self.e._calc_subcriterion(s, 3)
+
+    def test_la_sensibilidad_de_beneficio_escala_la_serie(self):
+        p = _make_project(drivers=[DriverInput(id="VD-1", reto="Calidad de los Servicios",
+                          sub_criteria=[self._sc(annual_series_cop=[1e9] * 150)])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            base = self.e.evaluate(p)["benefits_raw_COP"]
+            r = SensitivityAnalyst(_cfg()).run_scenario([p], {"benefit_multiplier": 1.5}, "x")
+        fila = r["comparison"][0]
+        self.assertAlmostEqual(fila["delta_net_value"], 0.5 * base, delta=1.0)
+        self.assertEqual(p.drivers[0].sub_criteria[0].annual_series_cop[0], 1e9)
 
 
 if __name__ == "__main__":

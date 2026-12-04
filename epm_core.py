@@ -2243,6 +2243,9 @@ class SubCriterionInput:
     scale_max_COP: Optional[float] = None
     vf_inflection: float = 5.0
     vf_steepness: float = 1.5
+    annual_series_cop: Optional[list] = None
+    """Beneficio en COP de cada año (posición 0 = año 1). Si existe, reemplaza a
+    delta_annual × precio. Debe cubrir el horizonte evaluado."""
 
 
 @dataclass
@@ -3992,6 +3995,13 @@ class ValueEngine:
 
     def _calc_subcriterion(self, sc: SubCriterionInput, horizon: int = None) -> float:
         """COP de un sub-criterio. Ruta 1/2: físico × precio → NPV. Ruta 3: CR → VF → NPV."""
+        if sc.annual_series_cop is not None:
+            h = int(horizon or self.horizon)
+            if len(sc.annual_series_cop) < h:
+                raise ValueError(f"Sub-criterio {sc.id}: la serie anual tiene "
+                                 f"{len(sc.annual_series_cop)} años y el horizonte pide {h}.")
+            return sc.weight * sum(v / (1.0 + self.wacc) ** t
+                                   for t, v in enumerate(sc.annual_series_cop[:h], 1))
         if sc.type == "monetizable":
             if sc.price_per_unit is None:
                 return 0.0
@@ -6660,6 +6670,9 @@ class SensitivityAnalyst:
                         # SubCriterionInput: delta_annual es cantidad física o nivel CR
                         if hasattr(sc, "delta_annual"):
                             sc.delta_annual = sc.delta_annual * benefit_mult
+                            if sc.annual_series_cop is not None:
+                                sc.annual_series_cop = [v * benefit_mult
+                                                        for v in sc.annual_series_cop]
                         elif isinstance(sc, dict):
                             for k in ("delta_annual", "annual_benefit_COP", "quantity"):
                                 if k in sc:
