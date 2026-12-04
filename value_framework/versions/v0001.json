@@ -1,0 +1,1385 @@
+{
+ "version": 1,
+ "retos": {
+  "VD-1": "Calidad de los Servicios",
+  "VD-2": "Servicios Eficientes",
+  "VD-3": "Cobertura Universal Sostenible",
+  "VD-4": "Protección Hídrica y Carbono Neutralidad",
+  "VD-5": "Generación de Valor"
+ },
+ "models": {
+  "TyD.VD-1-A": {
+   "id": "TyD.VD-1-A",
+   "measure": "VD-1-A",
+   "name": "ENS evitada — Energía No Suministrada",
+   "vd_id": "VD-1",
+   "unit": "MWh/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "ENS evitada — Energía No Suministrada",
+     "unit": "MWh/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-A"
+   },
+   "source": "XM — precio promedio bolsa 3 años",
+   "reto": ""
+  },
+  "TyD.VD-1-B": {
+   "id": "TyD.VD-1-B",
+   "measure": "VD-1-B",
+   "name": "SAIDI — horas-cliente interrupción evitadas",
+   "vd_id": "VD-1",
+   "unit": "horas-cliente/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "SAIDI — horas-cliente interrupción evitadas",
+     "unit": "horas-cliente/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-B"
+   },
+   "source": "VENS XM 2024 + mix clientes EPM",
+   "reto": ""
+  },
+  "TyD.VD-2-A": {
+   "id": "TyD.VD-2-A",
+   "measure": "VD-2-A",
+   "name": "OPEX evitado (ahorro en O&M)",
+   "vd_id": "VD-2",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "OPEX evitado (ahorro en O&M)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-2-A@TyD"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "TyD.VD-3-A": {
+   "id": "TyD.VD-3-A",
+   "measure": "VD-3-A",
+   "name": "Nuevas conexiones eléctricas habilitadas (LTV)",
+   "vd_id": "VD-3",
+   "unit": "conexiones",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Nuevas conexiones eléctricas habilitadas (LTV)",
+     "unit": "conexiones",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-3-A"
+   },
+   "source": "LTV facturación 15a al WACC 10%",
+   "reto": ""
+  },
+  "TyD.VD-4-A": {
+   "id": "TyD.VD-4-A",
+   "measure": "VD-4-A",
+   "name": "CO₂ evitado (desplazamiento generación térmica)",
+   "vd_id": "VD-4",
+   "unit": "tCO₂eq/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "CO₂ evitado (desplazamiento generación térmica)",
+     "unit": "tCO₂eq/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-A@TyD"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "TyD.VD-5-B": {
+   "id": "TyD.VD-5-B",
+   "measure": "VD-5-B",
+   "name": "Multas CREG evitadas",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Multas CREG evitadas",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-B"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "TyD.VD-5-D": {
+   "id": "TyD.VD-5-D",
+   "measure": "VD-5-D",
+   "name": "Ingresos regulados CREG — Remuneración SDL/STN",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Ingresos regulados CREG — Remuneración SDL/STN",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-D"
+   },
+   "source": "CREG Res.015/2018 Art.15 (SDL) · Res.011/2009 (STN)",
+   "reto": ""
+  },
+  "TyD.VD-1-TR": {
+   "id": "TyD.VD-1-TR",
+   "measure": "VD-1-TR",
+   "name": "Riesgo de falla — transformador de potencia (ENS esperada)",
+   "vd_id": "VD-1",
+   "unit": "MWh/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — transformador de potencia (ENS esperada)",
+     "unit": "MWh/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TR@TyD"
+   },
+   "source": "PoF_Weibull × ENS_consecuencia · Riesgo = PoF × Consecuencia (GM-65)",
+   "reto": ""
+  },
+  "Generacion.VD-1-G": {
+   "id": "Generacion.VD-1-G",
+   "measure": "VD-1-G",
+   "name": "Disponibilidad de planta evitada (MWh pérdida por indisponibilidad)",
+   "vd_id": "VD-1",
+   "unit": "MWh/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Disponibilidad de planta evitada (MWh pérdida por indisponibilidad)",
+     "unit": "MWh/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-G"
+   },
+   "source": "Precio contrato LP EPM + prima renovables 2025",
+   "reto": "Calidad de los Servicios — Disponibilidad de Planta"
+  },
+  "Generacion.VD-1-H": {
+   "id": "Generacion.VD-1-H",
+   "measure": "VD-1-H",
+   "name": "Reducción de indisponibilidad forzada (horas/año)",
+   "vd_id": "VD-1",
+   "unit": "horas indisponibilidad/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Reducción de indisponibilidad forzada (horas/año)",
+     "unit": "horas indisponibilidad/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-H"
+   },
+   "source": "Costo oportunidad contrato ENFICC EPM 2025",
+   "reto": "Calidad de los Servicios — Riesgo Activos Críticos"
+  },
+  "Generacion.VD-2-A": {
+   "id": "Generacion.VD-2-A",
+   "measure": "VD-2-A",
+   "name": "OPEX evitado (mantenimiento correctivo vs. preventivo)",
+   "vd_id": "VD-2",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "OPEX evitado (mantenimiento correctivo vs. preventivo)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-2-A@Generacion"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Generacion.VD-4-A": {
+   "id": "Generacion.VD-4-A",
+   "measure": "VD-4-A",
+   "name": "CO₂ evitado (generación limpia incremental)",
+   "vd_id": "VD-4",
+   "unit": "tCO₂eq/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "CO₂ evitado (generación limpia incremental)",
+     "unit": "tCO₂eq/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-A@Generacion"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Generacion.VD-4-B": {
+   "id": "Generacion.VD-4-B",
+   "measure": "VD-4-B",
+   "name": "Multas ANLA evitadas (riesgo ambiental activos hídricos)",
+   "vd_id": "VD-4",
+   "unit": "eventos/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Multas ANLA evitadas (riesgo ambiental activos hídricos)",
+     "unit": "eventos/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-B@Generacion"
+   },
+   "source": "Ley 1333/2009 + historial ANLA EPM",
+   "reto": ""
+  },
+  "Generacion.VD-5-A": {
+   "id": "Generacion.VD-5-A",
+   "measure": "VD-5-A",
+   "name": "Ingresos contrato generación habilitados (MM COP/año)",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Ingresos contrato generación habilitados (MM COP/año)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-A@Generacion"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Generacion.VD-1-TR": {
+   "id": "Generacion.VD-1-TR",
+   "measure": "VD-1-TR",
+   "name": "Riesgo de falla — transformador elevador de planta (horas indisponibilidad esperadas)",
+   "vd_id": "VD-1",
+   "unit": "horas indisponibilidad/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — transformador elevador de planta (horas indisponibilidad esperadas)",
+     "unit": "horas indisponibilidad/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TR@Generacion"
+   },
+   "source": "PoF_Weibull × costo oportunidad contrato ENFICC · Riesgo = PoF × Consecuencia (GM-65)",
+   "reto": "Calidad de los Servicios — Riesgo Activos Críticos"
+  },
+  "Generacion.VD-1-TUB": {
+   "id": "Generacion.VD-1-TUB",
+   "measure": "VD-1-TUB",
+   "name": "Riesgo de falla — tubería de conducción (penstock / galería) (horas indisponibilidad esperadas)",
+   "vd_id": "VD-1",
+   "unit": "horas indisponibilidad/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — tubería de conducción (penstock / galería) (horas indisponibilidad esperadas)",
+     "unit": "horas indisponibilidad/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TUB@Generacion"
+   },
+   "source": "PoF_Weibull × pérdida generación · ASCE MOP 79 (Steel Penstocks)",
+   "reto": "Calidad de los Servicios — Disponibilidad de Planta"
+  },
+  "AyA.VD-1-C": {
+   "id": "AyA.VD-1-C",
+   "measure": "VD-1-C",
+   "name": "Agua no suministrada evitada",
+   "vd_id": "VD-1",
+   "unit": "m³/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Agua no suministrada evitada",
+     "unit": "m³/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-C"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-1-D": {
+   "id": "AyA.VD-1-D",
+   "measure": "VD-1-D",
+   "name": "Horas carrotanque evitadas (ICTAC)",
+   "vd_id": "VD-1",
+   "unit": "horas/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Horas carrotanque evitadas (ICTAC)",
+     "unit": "horas/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-D"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-2-A": {
+   "id": "AyA.VD-2-A",
+   "measure": "VD-2-A",
+   "name": "OPEX evitado (reducción pérdidas técnicas/admin)",
+   "vd_id": "VD-2",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "OPEX evitado (reducción pérdidas técnicas/admin)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-2-A@AyA"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-3-B": {
+   "id": "AyA.VD-3-B",
+   "measure": "VD-3-B",
+   "name": "Nuevas conexiones acueducto habilitadas (LTV)",
+   "vd_id": "VD-3",
+   "unit": "conexiones",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Nuevas conexiones acueducto habilitadas (LTV)",
+     "unit": "conexiones",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-3-B"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-4-A": {
+   "id": "AyA.VD-4-A",
+   "measure": "VD-4-A",
+   "name": "CO₂ evitado",
+   "vd_id": "VD-4",
+   "unit": "tCO₂eq/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "CO₂ evitado",
+     "unit": "tCO₂eq/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-A@AyA"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-4-B": {
+   "id": "AyA.VD-4-B",
+   "measure": "VD-4-B",
+   "name": "Multas ANLA evitadas",
+   "vd_id": "VD-4",
+   "unit": "eventos/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Multas ANLA evitadas",
+     "unit": "eventos/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-B@AyA"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "AyA.VD-1-TR": {
+   "id": "AyA.VD-1-TR",
+   "measure": "VD-1-TR",
+   "name": "Riesgo de falla — transformador estación de bombeo (m³ agua no suministrada esperados)",
+   "vd_id": "VD-1",
+   "unit": "m³/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — transformador estación de bombeo (m³ agua no suministrada esperados)",
+     "unit": "m³/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TR@AyA"
+   },
+   "source": "PoF_Weibull × agua no suministrada · Riesgo = PoF × Consecuencia (GM-65)",
+   "reto": ""
+  },
+  "AyA.VD-1-TUB": {
+   "id": "AyA.VD-1-TUB",
+   "measure": "VD-1-TUB",
+   "name": "Riesgo de falla — tubería de conducción (m³ agua no suministrada esperados)",
+   "vd_id": "VD-1",
+   "unit": "m³/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — tubería de conducción (m³ agua no suministrada esperados)",
+     "unit": "m³/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TUB@AyA"
+   },
+   "source": "PoF_Weibull × pérdida caudal · AWWA C200 / ISO 4427",
+   "reto": ""
+  },
+  "AyA.VD-5-E": {
+   "id": "AyA.VD-5-E",
+   "measure": "VD-5-E",
+   "name": "Ingresos regulados CRA — CMI por inversión en infraestructura",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Ingresos regulados CRA — CMI por inversión en infraestructura",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-E@AyA"
+   },
+   "source": "CRA Res.688/2014 §57 · Res.906/2019 — CMI acueducto/alcantarillado",
+   "reto": ""
+  },
+  "Gas.VD-1-E": {
+   "id": "Gas.VD-1-E",
+   "measure": "VD-1-E",
+   "name": "Fugas de gas evitadas",
+   "vd_id": "VD-1",
+   "unit": "eventos/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Fugas de gas evitadas",
+     "unit": "eventos/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-E"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Gas.VD-2-A": {
+   "id": "Gas.VD-2-A",
+   "measure": "VD-2-A",
+   "name": "OPEX evitado (O&M red, eficiencia operativa)",
+   "vd_id": "VD-2",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "OPEX evitado (O&M red, eficiencia operativa)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-2-A@Gas"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Gas.VD-3-C": {
+   "id": "Gas.VD-3-C",
+   "measure": "VD-3-C",
+   "name": "Nuevas conexiones gas (LTV)",
+   "vd_id": "VD-3",
+   "unit": "conexiones",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Nuevas conexiones gas (LTV)",
+     "unit": "conexiones",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-3-C"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Gas.VD-4-A": {
+   "id": "Gas.VD-4-A",
+   "measure": "VD-4-A",
+   "name": "CO₂ evitado (sustitución leña/carbón por gas)",
+   "vd_id": "VD-4",
+   "unit": "tCO₂eq/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "CO₂ evitado (sustitución leña/carbón por gas)",
+     "unit": "tCO₂eq/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-A@Gas"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Gas.VD-1-TR": {
+   "id": "Gas.VD-1-TR",
+   "measure": "VD-1-TR",
+   "name": "Riesgo de falla — transformador ERM (eventos de corte esperados)",
+   "vd_id": "VD-1",
+   "unit": "eventos/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — transformador ERM (eventos de corte esperados)",
+     "unit": "eventos/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TR@Gas"
+   },
+   "source": "PoF_Weibull × costo interrupción despacho · Riesgo = PoF × Consecuencia (GM-65)",
+   "reto": ""
+  },
+  "Gas.VD-1-TUB": {
+   "id": "Gas.VD-1-TUB",
+   "measure": "VD-1-TUB",
+   "name": "Riesgo de falla — tubería / gasoducto (eventos de fuga esperados)",
+   "vd_id": "VD-1",
+   "unit": "eventos/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — tubería / gasoducto (eventos de fuga esperados)",
+     "unit": "eventos/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TUB@Gas"
+   },
+   "source": "PoF_Weibull × costo fuga/corte · API 580",
+   "reto": ""
+  },
+  "Gas.VD-5-E": {
+   "id": "Gas.VD-5-E",
+   "measure": "VD-5-E",
+   "name": "Ingresos regulados CREG — Remuneración red gas (Cargo D)",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Ingresos regulados CREG — Remuneración red gas (Cargo D)",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-E@Gas"
+   },
+   "source": "CREG Res.126/2010 · Res.4/2021 (WACC 10.94%) · Res.125/2020",
+   "reto": ""
+  },
+  "Todos.VD-2-A": {
+   "id": "Todos.VD-2-A",
+   "measure": "VD-2-A",
+   "name": "OPEX evitado / ahorro operativo",
+   "vd_id": "VD-2",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "OPEX evitado / ahorro operativo",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-2-A@Todos"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Todos.VD-4-A": {
+   "id": "Todos.VD-4-A",
+   "measure": "VD-4-A",
+   "name": "CO₂ evitado",
+   "vd_id": "VD-4",
+   "unit": "tCO₂eq/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "CO₂ evitado",
+     "unit": "tCO₂eq/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-4-A@Todos"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Todos.VD-5-A": {
+   "id": "Todos.VD-5-A",
+   "measure": "VD-5-A",
+   "name": "Ingresos incrementales / multas CREG/CRA evitadas",
+   "vd_id": "VD-5",
+   "unit": "MM COP/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Ingresos incrementales / multas CREG/CRA evitadas",
+     "unit": "MM COP/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-5-A@Todos"
+   },
+   "source": "",
+   "reto": ""
+  },
+  "Todos.VD-1-TR": {
+   "id": "Todos.VD-1-TR",
+   "measure": "VD-1-TR",
+   "name": "Riesgo de falla — transformador corporativo / UPS (horas fuera de servicio esperadas)",
+   "vd_id": "VD-1",
+   "unit": "horas/año",
+   "questions": [
+    {
+     "var": "delta",
+     "text": "Riesgo de falla — transformador corporativo / UPS (horas fuera de servicio esperadas)",
+     "unit": "horas/año",
+     "kind": "number",
+     "required": true,
+     "minimum": 0.0,
+     "maximum": null,
+     "options": null
+    }
+   ],
+   "formula": "delta * P",
+   "prices": {
+    "P": "VD-1-TR@Todos"
+   },
+   "source": "PoF_Weibull × costo hora indisponibilidad TI · Riesgo = PoF × Consecuencia (GM-65)",
+   "reto": ""
+  }
+ },
+ "prices": {
+  "VD-1-A": {
+   "code": "VD-1-A",
+   "name": "ENS evitada — Energía No Suministrada",
+   "value": 335000.0,
+   "unit": "COP por MWh/año",
+   "source": "XM — precio promedio bolsa 3 años",
+   "valid_from": ""
+  },
+  "VD-1-B": {
+   "code": "VD-1-B",
+   "name": "SAIDI — horas-cliente interrupción evitadas",
+   "value": 6200.0,
+   "unit": "COP por horas-cliente/año",
+   "source": "VENS XM 2024 + mix clientes EPM",
+   "valid_from": ""
+  },
+  "VD-2-A@TyD": {
+   "code": "VD-2-A@TyD",
+   "name": "OPEX evitado (ahorro en O&M)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-3-A": {
+   "code": "VD-3-A",
+   "name": "Nuevas conexiones eléctricas habilitadas (LTV)",
+   "value": 5200000.0,
+   "unit": "COP por conexiones",
+   "source": "LTV facturación 15a al WACC 10%",
+   "valid_from": ""
+  },
+  "VD-4-A@TyD": {
+   "code": "VD-4-A@TyD",
+   "name": "CO₂ evitado (desplazamiento generación térmica)",
+   "value": 88000.0,
+   "unit": "COP por tCO₂eq/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-5-B": {
+   "code": "VD-5-B",
+   "name": "Multas CREG evitadas",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-5-D": {
+   "code": "VD-5-D",
+   "name": "Ingresos regulados CREG — Remuneración SDL/STN",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "CREG Res.015/2018 Art.15 (SDL) · Res.011/2009 (STN)",
+   "valid_from": ""
+  },
+  "VD-1-TR@TyD": {
+   "code": "VD-1-TR@TyD",
+   "name": "Riesgo de falla — transformador de potencia (ENS esperada)",
+   "value": 335000.0,
+   "unit": "COP por MWh/año",
+   "source": "PoF_Weibull × ENS_consecuencia · Riesgo = PoF × Consecuencia (GM-65)",
+   "valid_from": ""
+  },
+  "VD-1-G": {
+   "code": "VD-1-G",
+   "name": "Disponibilidad de planta evitada (MWh pérdida por indisponibilidad)",
+   "value": 220000.0,
+   "unit": "COP por MWh/año",
+   "source": "Precio contrato LP EPM + prima renovables 2025",
+   "valid_from": ""
+  },
+  "VD-1-H": {
+   "code": "VD-1-H",
+   "name": "Reducción de indisponibilidad forzada (horas/año)",
+   "value": 180000000.0,
+   "unit": "COP por horas indisponibilidad/año",
+   "source": "Costo oportunidad contrato ENFICC EPM 2025",
+   "valid_from": ""
+  },
+  "VD-2-A@Generacion": {
+   "code": "VD-2-A@Generacion",
+   "name": "OPEX evitado (mantenimiento correctivo vs. preventivo)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-A@Generacion": {
+   "code": "VD-4-A@Generacion",
+   "name": "CO₂ evitado (generación limpia incremental)",
+   "value": 88000.0,
+   "unit": "COP por tCO₂eq/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-B@Generacion": {
+   "code": "VD-4-B@Generacion",
+   "name": "Multas ANLA evitadas (riesgo ambiental activos hídricos)",
+   "value": 3200000000.0,
+   "unit": "COP por eventos/año",
+   "source": "Ley 1333/2009 + historial ANLA EPM",
+   "valid_from": ""
+  },
+  "VD-5-A@Generacion": {
+   "code": "VD-5-A@Generacion",
+   "name": "Ingresos contrato generación habilitados (MM COP/año)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-1-TR@Generacion": {
+   "code": "VD-1-TR@Generacion",
+   "name": "Riesgo de falla — transformador elevador de planta (horas indisponibilidad esperadas)",
+   "value": 180000000.0,
+   "unit": "COP por horas indisponibilidad/año",
+   "source": "PoF_Weibull × costo oportunidad contrato ENFICC · Riesgo = PoF × Consecuencia (GM-65)",
+   "valid_from": ""
+  },
+  "VD-1-TUB@Generacion": {
+   "code": "VD-1-TUB@Generacion",
+   "name": "Riesgo de falla — tubería de conducción (penstock / galería) (horas indisponibilidad esperadas)",
+   "value": 180000000.0,
+   "unit": "COP por horas indisponibilidad/año",
+   "source": "PoF_Weibull × pérdida generación · ASCE MOP 79 (Steel Penstocks)",
+   "valid_from": ""
+  },
+  "VD-1-C": {
+   "code": "VD-1-C",
+   "name": "Agua no suministrada evitada",
+   "value": 3100.0,
+   "unit": "COP por m³/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-1-D": {
+   "code": "VD-1-D",
+   "name": "Horas carrotanque evitadas (ICTAC)",
+   "value": 22000.0,
+   "unit": "COP por horas/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-2-A@AyA": {
+   "code": "VD-2-A@AyA",
+   "name": "OPEX evitado (reducción pérdidas técnicas/admin)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-3-B": {
+   "code": "VD-3-B",
+   "name": "Nuevas conexiones acueducto habilitadas (LTV)",
+   "value": 6800000.0,
+   "unit": "COP por conexiones",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-A@AyA": {
+   "code": "VD-4-A@AyA",
+   "name": "CO₂ evitado",
+   "value": 88000.0,
+   "unit": "COP por tCO₂eq/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-B@AyA": {
+   "code": "VD-4-B@AyA",
+   "name": "Multas ANLA evitadas",
+   "value": 3200000000.0,
+   "unit": "COP por eventos/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-1-TR@AyA": {
+   "code": "VD-1-TR@AyA",
+   "name": "Riesgo de falla — transformador estación de bombeo (m³ agua no suministrada esperados)",
+   "value": 3100.0,
+   "unit": "COP por m³/año",
+   "source": "PoF_Weibull × agua no suministrada · Riesgo = PoF × Consecuencia (GM-65)",
+   "valid_from": ""
+  },
+  "VD-1-TUB@AyA": {
+   "code": "VD-1-TUB@AyA",
+   "name": "Riesgo de falla — tubería de conducción (m³ agua no suministrada esperados)",
+   "value": 3100.0,
+   "unit": "COP por m³/año",
+   "source": "PoF_Weibull × pérdida caudal · AWWA C200 / ISO 4427",
+   "valid_from": ""
+  },
+  "VD-5-E@AyA": {
+   "code": "VD-5-E@AyA",
+   "name": "Ingresos regulados CRA — CMI por inversión en infraestructura",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "CRA Res.688/2014 §57 · Res.906/2019 — CMI acueducto/alcantarillado",
+   "valid_from": ""
+  },
+  "VD-1-E": {
+   "code": "VD-1-E",
+   "name": "Fugas de gas evitadas",
+   "value": 50000000.0,
+   "unit": "COP por eventos/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-2-A@Gas": {
+   "code": "VD-2-A@Gas",
+   "name": "OPEX evitado (O&M red, eficiencia operativa)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-3-C": {
+   "code": "VD-3-C",
+   "name": "Nuevas conexiones gas (LTV)",
+   "value": 3500000.0,
+   "unit": "COP por conexiones",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-A@Gas": {
+   "code": "VD-4-A@Gas",
+   "name": "CO₂ evitado (sustitución leña/carbón por gas)",
+   "value": 88000.0,
+   "unit": "COP por tCO₂eq/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-1-TR@Gas": {
+   "code": "VD-1-TR@Gas",
+   "name": "Riesgo de falla — transformador ERM (eventos de corte esperados)",
+   "value": 50000000.0,
+   "unit": "COP por eventos/año",
+   "source": "PoF_Weibull × costo interrupción despacho · Riesgo = PoF × Consecuencia (GM-65)",
+   "valid_from": ""
+  },
+  "VD-1-TUB@Gas": {
+   "code": "VD-1-TUB@Gas",
+   "name": "Riesgo de falla — tubería / gasoducto (eventos de fuga esperados)",
+   "value": 50000000.0,
+   "unit": "COP por eventos/año",
+   "source": "PoF_Weibull × costo fuga/corte · API 580",
+   "valid_from": ""
+  },
+  "VD-5-E@Gas": {
+   "code": "VD-5-E@Gas",
+   "name": "Ingresos regulados CREG — Remuneración red gas (Cargo D)",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "CREG Res.126/2010 · Res.4/2021 (WACC 10.94%) · Res.125/2020",
+   "valid_from": ""
+  },
+  "VD-2-A@Todos": {
+   "code": "VD-2-A@Todos",
+   "name": "OPEX evitado / ahorro operativo",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-4-A@Todos": {
+   "code": "VD-4-A@Todos",
+   "name": "CO₂ evitado",
+   "value": 88000.0,
+   "unit": "COP por tCO₂eq/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-5-A@Todos": {
+   "code": "VD-5-A@Todos",
+   "name": "Ingresos incrementales / multas CREG/CRA evitadas",
+   "value": 1000000.0,
+   "unit": "COP por MM COP/año",
+   "source": "",
+   "valid_from": ""
+  },
+  "VD-1-TR@Todos": {
+   "code": "VD-1-TR@Todos",
+   "name": "Riesgo de falla — transformador corporativo / UPS (horas fuera de servicio esperadas)",
+   "value": 5000000.0,
+   "unit": "COP por horas/año",
+   "source": "PoF_Weibull × costo hora indisponibilidad TI · Riesgo = PoF × Consecuencia (GM-65)",
+   "valid_from": ""
+  }
+ },
+ "assignments": [
+  {
+   "model_id": "TyD.VD-1-A",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-1-B",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-2-A",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-3-A",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-4-A",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-5-B",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-5-D",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "TyD.VD-1-TR",
+   "bu": "TyD",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-1-G",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-1-H",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-2-A",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-4-A",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-4-B",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-5-A",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-1-TR",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Generacion.VD-1-TUB",
+   "bu": "Generacion",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-1-C",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-1-D",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-2-A",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-3-B",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-4-A",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-4-B",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-1-TR",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-1-TUB",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "AyA.VD-5-E",
+   "bu": "AyA",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-1-E",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-2-A",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-3-C",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-4-A",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-1-TR",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-1-TUB",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Gas.VD-5-E",
+   "bu": "Gas",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Todos.VD-2-A",
+   "bu": "Todos",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Todos.VD-4-A",
+   "bu": "Todos",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Todos.VD-5-A",
+   "bu": "Todos",
+   "weight": 1.0
+  },
+  {
+   "model_id": "Todos.VD-1-TR",
+   "bu": "Todos",
+   "weight": 1.0
+  }
+ ],
+ "reto_weights": {}
+}

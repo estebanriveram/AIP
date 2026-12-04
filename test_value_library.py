@@ -2,11 +2,11 @@
 import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
-from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst
+from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config
 from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
-                               ValueModel, build_drivers, legacy_drivers, framework_from_dict, framework_to_dict, validate)
+                               ValueModel, build_drivers, legacy_drivers, migrate_catalog, catalog_retos, framework_from_dict, framework_to_dict, validate)
 
 
 class Formulas(unittest.TestCase):
@@ -243,6 +243,51 @@ class Adaptador(unittest.TestCase):
         self.assertEqual(build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 3}}, "concept_rating"), [])
         d = build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 7}}, "concept_rating")
         self.assertEqual(d[0].sub_criteria[0].type, "concept_rating")
+
+
+def _catalogo():
+    """Catalogo vigente del asistente: el de config.json sobre el del codigo."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        apply_bu_driver_config(_cfg())
+    return BU_DRIVER_CONFIG
+
+
+class Migracion(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.e = _motor()
+        cls.cat = _catalogo()
+        cls.fw = migrate_catalog(cls.cat, catalog_retos(cls.cat))
+
+    def vnt(self, bu, drivers):
+        p = _make_project(bu="TyD" if bu == "Todos" else bu, drivers=drivers)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.e.evaluate(p)["net_value_COP"]
+
+    def test_equivalencia_de_los_36(self):
+        self.assertEqual(len(self.fw.models), 36)
+        self.assertEqual(validate(self.fw), [])
+        for bu, d in self.cat.items():
+            for code, info in d["sub_criteria"].items():
+                for met in ("driver_based", "asset_aware", "concept_rating"):
+                    q = 7.0 if met == "concept_rating" else 123.45
+                    viejo = legacy_drivers({code: info}, {code: q}, met)
+                    nuevo = build_drivers(self.fw, bu, {code: {"delta": q}}, met)
+                    self.assertEqual(self.vnt(bu, viejo), self.vnt(bu, nuevo), (bu, code, met))
+
+    def test_equivalencia_con_todos_los_indicadores_juntos(self):
+        for bu, d in self.cat.items():
+            codes = list(d["sub_criteria"])
+            r = {c: 10.0 + i for i, c in enumerate(codes)}
+            viejo = legacy_drivers(d["sub_criteria"], r, "driver_based")
+            nuevo = build_drivers(self.fw, bu, {c: {"delta": v} for c, v in r.items()})
+            self.assertEqual([(x.id, x.reto, [s.id for s in x.sub_criteria]) for x in viejo],
+                             [(x.id, x.reto, [s.id for s in x.sub_criteria]) for x in nuevo], bu)
+            self.assertEqual(self.vnt(bu, viejo), self.vnt(bu, nuevo), bu)
+
+    def test_la_version_1_en_disco_es_la_migracion_del_catalogo(self):
+        guardada = FrameworkStore(Path(__file__).parent / "value_framework").load(1)
+        self.assertEqual(guardada, self.fw)
 
 
 if __name__ == "__main__":

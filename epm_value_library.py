@@ -59,6 +59,7 @@ class ValueModel:
     formula: str
     prices: dict                        # alias en la formula -> codigo de precio
     source: str = ""
+    reto: str = ""                      # rotulo del reto en este negocio, si difiere
 
 
 @dataclass
@@ -288,9 +289,47 @@ def build_drivers(fw: Framework, bu: str, answers: dict, methodology: str = "dri
             else:
                 sc = SubCriterionInput(type="monetizable", price_per_unit=1.0,
                                        delta_annual=f.evaluate({**valores, **precios}), **comun)
-        items.append((m.vd_id, fw.retos[m.vd_id],
+        items.append((m.vd_id, m.reto or fw.retos[m.vd_id],
                       fw.reto_weights.get(bu, {}).get(m.vd_id, 1.0), sc))
     return _armar(items)
+
+
+# ── Migracion del catalogo del asistente ─────────────────────────────────────
+
+def catalog_retos(bu_config: dict) -> dict:
+    """vd_id -> nombre general del reto (el mas corto que usa el catalogo)."""
+    nombres: dict = {}
+    for d in bu_config.values():
+        for info in d["sub_criteria"].values():
+            nombres.setdefault(info["vd_id"], set()).add(info.get("reto", ""))
+    return {vd: min(n, key=lambda x: (len(x), x)) for vd, n in sorted(nombres.items())}
+
+
+def migrate_catalog(bu_config: dict, retos: dict) -> Framework:
+    """Version 1: un modelo lineal `delta * P` por indicador y negocio."""
+    variantes: dict = {}
+    for d in bu_config.values():
+        for code, info in d["sub_criteria"].items():
+            variantes.setdefault(code, set()).add(
+                (info.get("label", code), info.get("unit", ""), float(info["price_COP"])))
+    modelos, precios, asignaciones = {}, {}, []
+    for bu, d in bu_config.items():
+        for code, info in d["sub_criteria"].items():
+            nombre, unidad = info.get("label", code), info.get("unit", "")
+            pcode = code if len(variantes[code]) == 1 else f"{code}@{bu}"
+            fuente = info.get("_fuente", "")
+            precios[pcode] = Price(pcode, nombre, float(info["price_COP"]),
+                                   f"COP por {unidad}", fuente)
+            mid = f"{bu}.{code}"
+            reto = info.get("reto", "")
+            modelos[mid] = ValueModel(
+                id=mid, measure=code, name=nombre, vd_id=info["vd_id"], unit=unidad,
+                questions=[Question("delta", nombre, unidad)], formula="delta * P",
+                prices={"P": pcode}, source=fuente,
+                reto="" if reto == retos.get(info["vd_id"]) else reto)
+            asignaciones.append(Assignment(mid, bu))
+    return Framework(version=1, retos=dict(retos), models=modelos, prices=precios,
+                     assignments=asignaciones, reto_weights={})
 
 
 # ── Versiones y aprobacion ───────────────────────────────────────────────────
