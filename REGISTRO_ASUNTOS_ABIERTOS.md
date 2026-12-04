@@ -2026,9 +2026,16 @@ sensibilidad de beneficio escala también esas series; cada proyecto guarda vers
 ambos optimizadores rechazan portafolios con versiones mezcladas; interruptor
 `value_framework.enabled`, **apagado**.
 
-**Pruebas.** `test_value_library.py`: 51, OK. Mismas respuestas ⇒ mismo VNT que antes, por indicador, negocio y
+**Pruebas.** `test_value_library.py`: 56, OK. Mismas respuestas ⇒ mismo VNT que antes, por indicador, negocio y
 las tres metodologías. Suite: 401, OK. Simulaciones: 103/103. Asistente de punta a punta con la biblioteca
-apagada y encendida: mismo VNT; con el índice dañado la aplicación se detiene con el error.
+apagada y encendida: mismo VNT; con el índice dañado la aplicación se detiene con el error (comprobado con
+un script que no quedó en el repositorio).
+
+**Revisión final de la rama.** Corregido, cada punto con prueba que falló antes: con la biblioteca encendida,
+guardar Config habría escrito los precios del marco en `config.json`; la validación de un modelo con varias
+preguntas de lista no terminaba; una potencia con exponente negativo podía dividir por cero sin que se
+detectara al publicar; los planes guardados no registraban la versión del marco; los borradores del marco
+podían entrar al repositorio público.
 
 **Lo que sigue abierto.**
 - Encender la biblioteca requiere permiso del usuario; diferencias de importación en
@@ -2038,5 +2045,11 @@ apagada y encendida: mismo VNT; con el índice dañado la aplicación se detiene
 - Encendida, el asistente solo pregunta una cantidad por indicador; fórmulas con varias preguntas esperan las
   pantallas (entregas 3 y 4).
 - Modelos de riesgo (entrega 2), pantallas y usuarios (entrega 3), limpieza de interfaz (entrega 4).
+- Menores de la revisión, sin corregir: no se comprueba que la unidad del precio corresponda a la de la
+  medida; una celda infinita aborta toda la importación encendida; los avisos de un proyecto con ID
+  duplicado quedan bajo el ID original; encendida, Config muestra deshabilitados los precios de la lista
+  anterior; el recorrido del asistente no está como prueba en el repositorio; `FrameworkStore` no bloquea
+  escrituras simultáneas ni verifica que el número de versión del archivo coincida con su nombre.
+- `value_framework/index.json` (bitácora con identificadores y motivos) sí entra al repositorio.
 - El asistente de consola (`_capture_sc`) sigue con `value_drivers`; `shadow_prices_indicators` no se carga.
 - Sin autenticación, «quien propone no aprueba» se apoya en la identidad declarada.

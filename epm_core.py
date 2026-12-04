@@ -6202,8 +6202,9 @@ def replacement_demand_by_year(engine, projects: list, base_year: int) -> tuple:
     return demand, errors
 
 
-def _require_single_framework(projects: list) -> None:
-    """Un portafolio se optimiza con una sola version del marco de valor."""
+def _require_single_framework(projects: list) -> int:
+    """Un portafolio se optimiza con una sola version del marco de valor. La devuelve
+    (0 si ningun proyecto se armo con la biblioteca)."""
     por_version: dict = {}
     for p in projects:
         v = getattr(p, "framework_version", 0)
@@ -6213,6 +6214,7 @@ def _require_single_framework(projects: list) -> None:
         detalle = "; ".join(f"version {v}: {', '.join(ids)}" for v, ids in sorted(por_version.items()))
         raise ValueError("El portafolio mezcla versiones del marco de valor. Recalcule los "
                          f"proyectos con una sola. {detalle}")
+    return next(iter(por_version), 0)
 
 
 def _resolve_exclusion_groups(projects: list, started_ids=frozenset()):
@@ -7329,6 +7331,9 @@ class EnterprisePortfolioResult:
     r10_active=True  → restricción R10 fue aplicada
     warning          → mensaje si require_outage_alignment=True pero sin ventana"""
 
+    framework_versions: list = field(default_factory=list)
+    """Version del marco de valor de los proyectos optimizados (vacia sin biblioteca)."""
+
     # ── Committed Spend ────────────────────────────────────────────
     committed_summary: dict = field(default_factory=dict)
     """Resumen del gasto comprometido en el portafolio:
@@ -7835,7 +7840,7 @@ class EnterpriseOptimizer:
         #   False (default)  → sin frontera TOTEX (comportamiento previo).
     ) -> EnterprisePortfolioResult:
 
-        _require_single_framework(projects)
+        version_marco = _require_single_framework(projects)
         if not PULP_OK:
             raise RuntimeError("PuLP no instalado. Ejecuta: pip install pulp")
 
@@ -8861,6 +8866,7 @@ class EnterpriseOptimizer:
         gap = abs(prob.sol_status) if hasattr(prob, 'sol_status') else 0.0
 
         return EnterprisePortfolioResult(
+            framework_versions=[version_marco] if version_marco else [],
             selected=selected,
             postponed=postponed,
             infeasible=[],
@@ -9518,6 +9524,7 @@ class PlanVersion:
     solver_status: str = ""
     n_committed: int = 0
     capex_committed_COP: float = 0.0
+    framework_versions: list = field(default_factory=list)
 
 
 class PlanVersionStore:
@@ -9600,6 +9607,7 @@ class PlanVersionStore:
             solver_status=result.solver_status,
             n_committed=cs.get("n_committed", 0),
             capex_committed_COP=cs.get("capex_committed_COP", 0.0),
+            framework_versions=list(result.framework_versions),
         )
         self._versions.append(v)
         self._save()
@@ -9669,6 +9677,8 @@ class PlanVersionStore:
             solver_status="DRAFT",
             n_committed=0,
             capex_committed_COP=0.0,
+            framework_versions=sorted({v for v in (getattr(p, "framework_version", 0)
+                                                   for p in projects) if v}),
         )
         self._versions.append(v)
         self._save()

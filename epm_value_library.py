@@ -24,6 +24,7 @@ from epm_formulas import FormulaError, compile_formula
 
 ANIO = "anio"
 ANIOS_MAX = 150
+MAX_COMBINACIONES = 1024
 MEDIDAS_RETIRADAS = {"VD-1-F"}          # el motor las bloquea (doble conteo con VD-6)
 TIPOS_PREGUNTA = ("number", "scale", "list")
 
@@ -127,6 +128,49 @@ def _extremos(q: Question) -> list:
     return [v for v in (q.minimum, q.maximum) if v is not None] or [1.0]
 
 
+def _combinaciones(questions: list):
+    """Valores extremos a probar, sin exceder MAX_COMBINACIONES."""
+    listas = [_extremos(q) for q in questions]
+    if math.prod(len(x) for x in listas) > MAX_COMBINACIONES:
+        listas = [sorted({min(x), max(x)}) for x in listas]
+    if math.prod(len(x) for x in listas) > MAX_COMBINACIONES:
+        return [[x[0] for x in listas], [x[-1] for x in listas]]
+    return itertools.product(*listas)
+
+
+def _no_negativo(nodo, model: ValueModel, prices: dict) -> bool:
+    """Verdadero solo si los limites declarados garantizan que el nodo es >= 0."""
+    if isinstance(nodo, ast.Constant):
+        return nodo.value >= 0
+    if isinstance(nodo, ast.Name):
+        if nodo.id in model.prices:
+            p = prices.get(model.prices[nodo.id])
+            return p is not None and p.value >= 0
+        for q in model.questions:
+            if q.var == nodo.id:
+                if q.kind == "list":
+                    return min(q.options.values()) >= 0
+                return q.minimum is not None and q.minimum >= 0
+        return nodo.id == ANIO
+    if isinstance(nodo, ast.BinOp) and isinstance(nodo.op, (ast.Add, ast.Mult, ast.Div)):
+        return all(_no_negativo(x, model, prices) for x in (nodo.left, nodo.right))
+    if isinstance(nodo, ast.Call):
+        nombre = getattr(nodo.func, "id", "")
+        pruebas = [_no_negativo(a, model, prices) for a in nodo.args]
+        return (nombre == "max" and any(pruebas)) or (nombre == "min" and all(pruebas))
+    return False
+
+
+def _base_distinta_de_cero(nodo, model: ValueModel, prices: dict) -> bool:
+    if _divisor_seguro(nodo, model, prices):
+        return True
+    if isinstance(nodo, ast.BinOp) and isinstance(nodo.op, ast.Add):
+        lados = (nodo.left, nodo.right)
+        return (all(_no_negativo(x, model, prices) for x in lados)
+                and any(_divisor_seguro(x, model, prices) for x in lados))
+    return False
+
+
 def _validar_modelo(m: ValueModel, prices: dict) -> list:
     err = []
     if m.measure in MEDIDAS_RETIRADAS:
@@ -159,10 +203,13 @@ def _validar_modelo(m: ValueModel, prices: dict) -> list:
     for d in f.divisors:
         if not _divisor_seguro(d, m, prices):
             return [f"{m.id}: un divisor puede ser cero con los limites declarados."]
-    listas = [_extremos(q) for q in m.questions]
-    combos = (itertools.product(*listas) if len(listas) <= 10
-              else [[x[0] for x in listas], [x[-1] for x in listas]])
-    for combo in combos:
+    for n in ast.walk(f.arbol):
+        if (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow)
+                and not _no_negativo(n.right, m, prices)
+                and not _base_distinta_de_cero(n.left, m, prices)):
+            return [f"{m.id}: una potencia con exponente que puede ser negativo equivale a un "
+                    "divisor que puede ser cero."]
+    for combo in _combinaciones(m.questions):
         for anio in (1.0, float(ANIOS_MAX)):
             try:
                 f.evaluate({**dict(zip(variables, combo)), **valores_precio, ANIO: anio})
@@ -357,6 +404,10 @@ def active_framework(config: dict, base_dir: Path) -> Optional[Framework]:
 def apply_prices(fw: Framework, catalog: Optional[dict] = None) -> None:
     """Lleva al catalogo del asistente el precio de cada modelo lineal del marco."""
     catalog = BU_DRIVER_CONFIG if catalog is None else catalog
+    # El catalogo comparte sus diccionarios con el config cargado: se copian antes de escribir,
+    # o guardar la configuracion dejaria los precios del marco en config.json.
+    for bu in {a.bu for a in fw.assignments} & set(catalog):
+        catalog[bu] = copy.deepcopy(catalog[bu])
     for a in fw.assignments:
         m = fw.models[a.model_id]
         info = catalog.get(a.bu, {}).get("sub_criteria", {}).get(m.measure)

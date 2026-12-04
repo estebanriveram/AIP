@@ -18,6 +18,7 @@
 !epm_value_library.py
 !test_value_library.py
 !value_framework/**
+value_framework/drafts/
 
 # Worktrees de trabajo (superpowers:using-git-worktrees) — nunca versionados,
 # incluso si algún archivo dentro coincide por nombre con un patrón

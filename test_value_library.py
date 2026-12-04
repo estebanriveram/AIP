@@ -1,8 +1,10 @@
 """Pruebas de la biblioteca de valor (entrega 1)."""
+import subprocess
+import time
 import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
-from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config, PortfolioLoader, DEFAULT_CONFIG, ResourcePeriod, EnterpriseOptimizer, PortfolioOptimizer
+from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config, PlanVersionStore, PortfolioLoader, DEFAULT_CONFIG, ResourcePeriod, EnterpriseOptimizer, PortfolioOptimizer
 from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
@@ -454,6 +456,57 @@ class Interruptor(unittest.TestCase):
         # Gas no tiene VD-1-A: hoy se valora como ENS de T&D; con la biblioteca no entra
         self.assertLess(f["G1"]["delta_COP"], 0)
         self.assertTrue(f["G1"]["avisos"])
+
+
+class RevisionFinal(unittest.TestCase):
+    def test_apply_prices_no_modifica_el_config(self):
+        cfg = _cfg()
+        with contextlib.redirect_stdout(io.StringIO()):
+            apply_bu_driver_config(cfg)
+        self.addCleanup(apply_bu_driver_config, _cfg())
+        antes = copy.deepcopy(cfg["bu_driver_config"])
+        fw = migrate_catalog(BU_DRIVER_CONFIG, catalog_retos(BU_DRIVER_CONFIG))
+        fw.prices[fw.models["TyD.VD-1-A"].prices["P"]].value = 999999.0
+        apply_prices(fw)
+        self.assertEqual(BU_DRIVER_CONFIG["TyD"]["sub_criteria"]["VD-1-A"]["price_COP"], 999999.0)
+        self.assertEqual(cfg["bu_driver_config"], antes)
+
+    def test_validar_muchas_listas_no_cuelga(self):
+        fw = _fw(); m = fw.models["TyD.VD-1-A"]
+        m.questions = [Question(f"q{i}", "q", "u", kind="list",
+                                options={str(j): float(j) for j in range(10)}) for i in range(10)]
+        m.formula = " + ".join(f"q{i}" for i in range(10)) + " * P"
+        inicio = time.perf_counter()
+        self.assertEqual(validate(fw), [])
+        self.assertLess(time.perf_counter() - inicio, 5.0)
+
+    def test_exponente_que_puede_ser_negativo_exige_base_distinta_de_cero(self):
+        for formula in ("P * (delta - 5) ** -1", "P * (delta - 5) ** (0 - 2)", "P * delta ** (delta - 3)"):
+            fw = _fw(); fw.models["TyD.VD-1-A"].formula = formula
+            self.assertTrue(any("divisor" in e for e in validate(fw)), (formula, validate(fw)))
+        for formula in ("delta * P * 1.02 ** anio", "delta * P * (1 + delta) ** anio",
+                        "delta * P * (delta - 5) ** 2", "delta * P * 2 ** -1", "P * max(delta, 1) ** -1"):
+            fw = _fw(); fw.models["TyD.VD-1-A"].formula = formula
+            self.assertEqual(validate(fw), [], formula)
+
+    def test_el_plan_guardado_registra_la_version_del_marco(self):
+        p = _make_project("A", drivers=build_drivers(_fw(), "TyD", {"VD-1-A": {"delta": 450.0}}))
+        p.framework_version = 3
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()):
+            ruta = str(Path(t) / "planes.json")
+            r = EnterpriseOptimizer(config=_cfg()).optimize(
+                [p], [ResourcePeriod(year=2026, budget_COP=1e12)], base_year=2026)
+            almacen = PlanVersionStore(ruta)
+            a = almacen.save_version(r, "PAI", "ana")
+            b = almacen.save_draft([p], "PAI", "ana")
+            leidas = {v.version_id: v for v in PlanVersionStore(ruta).list_versions()}
+        for v in (a, b):
+            self.assertEqual(leidas[v.version_id].framework_versions, [3])
+
+    def test_los_borradores_del_marco_no_entran_al_repositorio(self):
+        r = subprocess.run(["git", "check-ignore", "-q", "value_framework/drafts/abc123abc123.json"],
+                           cwd=Path(__file__).parent)
+        self.assertEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":
