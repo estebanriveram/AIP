@@ -2,11 +2,12 @@
 import copy, io, json, contextlib, tempfile, unittest
 from pathlib import Path
 
-from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config, ResourcePeriod, EnterpriseOptimizer, PortfolioOptimizer
+from epm_core import DriverInput, SubCriterionInput, ValueEngine, BU_DRIVER_CONFIG, SensitivityAnalyst, apply_bu_driver_config, PortfolioLoader, DEFAULT_CONFIG, ResourcePeriod, EnterpriseOptimizer, PortfolioOptimizer
 from test_suite_epm_full import _cfg, _make_project
 from epm_formulas import compile_formula, FormulaError
 from epm_value_library import (Actor, Assignment, Framework, FrameworkStore, Price, Question,
-                               ValueModel, build_drivers, rebuild, compare_versions, legacy_drivers, migrate_catalog, catalog_retos, framework_from_dict, framework_to_dict, validate)
+                               ValueModel, active_framework, apply_prices, compare_import,
+                               import_answers, build_drivers, rebuild, compare_versions, legacy_drivers, migrate_catalog, catalog_retos, framework_from_dict, framework_to_dict, validate)
 
 
 class Formulas(unittest.TestCase):
@@ -353,6 +354,106 @@ class VersionUsada(unittest.TestCase):
         a, m = filas
         self.assertGreater(a["delta_COP"], 0); self.assertEqual(a["error"], "")
         self.assertIn("VD-9-Z", m["error"]); self.assertIsNone(m["delta_COP"])
+
+
+CSV = ("project_id,name,business_unit,capex_2026,delta_ens,delta_opex\n"
+       "T1,Proyecto uno,TyD,5000,100,250000000\n"
+       "G1,Proyecto gas,Gas,3000,10,0\n").encode("utf-8")
+
+
+class Interruptor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cat = _catalogo()
+        cls.fw = migrate_catalog(cls.cat, catalog_retos(cls.cat))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def cargar(self, enabled):
+        cfg = _cfg(); cfg["value_framework"] = {"enabled": enabled, "path": "value_framework"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return PortfolioLoader(cfg).from_bytes(CSV, "p.csv")
+
+    def test_apagado_por_defecto(self):
+        self.assertIs(DEFAULT_CONFIG["value_framework"]["enabled"], False)
+        raiz = Path(__file__).parent
+        self.assertIs(json.loads((raiz / "config.json").read_text(encoding="utf-8"))
+                      ["value_framework"]["enabled"], False)
+
+    def test_apagado_no_cambia_nada(self):
+        self.assertIsNone(active_framework({"value_framework": {"enabled": False}}, Path(".")))
+        self.assertIsNone(active_framework({}, Path(".")))
+
+    def test_encendido_lee_la_version_vigente(self):
+        fw = active_framework({"value_framework": {"enabled": True, "path": "value_framework"}},
+                              Path(__file__).parent)
+        self.assertEqual(fw.version, 1)
+
+    def test_encendido_sin_archivos_falla(self):
+        cfg = {"value_framework": {"enabled": True, "path": "no_existe"}}
+        with self.assertRaises((FileNotFoundError, ValueError)):
+            active_framework(cfg, Path(self.tmp.name))
+
+    def test_indice_danado_falla(self):
+        d = Path(self.tmp.name) / "vf"; d.mkdir(); (d / "index.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            active_framework({"value_framework": {"enabled": True, "path": "vf"}}, Path(self.tmp.name))
+
+    def test_interruptor_que_no_es_booleano_falla(self):
+        with self.assertRaises(ValueError):
+            active_framework({"value_framework": {"enabled": "false"}}, Path("."))
+
+    def test_precios_del_asistente_salen_del_marco(self):
+        fw = migrate_catalog(self.cat, catalog_retos(self.cat))
+        fw.prices[fw.models["TyD.VD-1-A"].prices["P"]].value = 400000.0
+        cat = copy.deepcopy(self.cat)
+        apply_prices(fw, cat)
+        self.assertEqual(cat["TyD"]["sub_criteria"]["VD-1-A"]["price_COP"], 400000.0)
+        self.assertEqual(self.cat["TyD"]["sub_criteria"]["VD-1-A"]["price_COP"], 335000.0)
+
+    def test_opex_se_convierte_de_cop_a_millones(self):
+        r, errores = import_answers("TyD", {"delta_opex": 250_000_000.0}, self.fw)
+        self.assertEqual((r, errores), ({"VD-2-A": {"delta": 250.0}}, []))
+
+    def test_agua_admite_las_dos_grafias(self):
+        r, errores = import_answers("AyA", {"delta_agua": 7.0, "delta_conex": 3.0}, self.fw)
+        self.assertEqual((r, errores), ({"VD-1-C": {"delta": 7.0}, "VD-3-B": {"delta": 3.0}}, []))
+
+    def test_unidad_incompatible_o_medida_ausente_se_rechaza(self):
+        r, errores = import_answers("Gas", {"delta_ens": 10.0}, self.fw)
+        self.assertEqual(r, {}); self.assertIn("delta_ens", errores[0])
+        fw = migrate_catalog(self.cat, catalog_retos(self.cat))
+        fw.models["TyD.VD-1-A"].unit = "GWh/año"
+        r, errores = import_answers("TyD", {"delta_ens": 10.0}, fw)
+        self.assertEqual(r, {}); self.assertIn("GWh", errores[0])
+
+    def test_importar_apagado_reproduce_lo_actual(self):
+        proyectos, _ = self.cargar(False)
+        sc = {s.id: s for d in proyectos[0].drivers for s in d.sub_criteria}
+        self.assertEqual((sc["VD-2-A"].delta_annual, proyectos[0].framework_version), (250000000.0, 0))
+
+    def test_importar_encendido_usa_el_marco_y_avisa(self):
+        proyectos, reporte = self.cargar(True)
+        t1, g1 = proyectos
+        sc = {s.id: s for d in t1.drivers for s in d.sub_criteria}
+        self.assertEqual((sc["VD-2-A"].delta_annual, sc["VD-2-A"].price_per_unit), (250.0, 1000000.0))
+        self.assertEqual(t1.framework_version, 1)
+        self.assertEqual(t1.value_answers["VD-1-A"], {"delta": 100.0})
+        self.assertEqual(g1.drivers, [])
+        self.assertTrue(any("G1" in w and "delta_ens" in w for w in reporte["warnings"]))
+
+    def test_informe_de_diferencias_de_importacion(self):
+        ruta = Path(self.tmp.name) / "p.csv"; ruta.write_bytes(CSV)
+        with contextlib.redirect_stdout(io.StringIO()):
+            filas = compare_import(ruta, _cfg(), self.fw)
+        f = {x["project_id"]: x for x in filas}
+        # T&D: la conversion COP -> MM COP deja el mismo valor que hoy
+        self.assertAlmostEqual(f["T1"]["delta_COP"], 0.0, delta=1.0)
+        # Gas no tiene VD-1-A: hoy se valora como ENS de T&D; con la biblioteca no entra
+        self.assertLess(f["G1"]["delta_COP"], 0)
+        self.assertTrue(f["G1"]["avisos"])
 
 
 if __name__ == "__main__":

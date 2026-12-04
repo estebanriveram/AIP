@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from epm_core import DriverInput, SubCriterionInput
+from epm_core import (BU_DRIVER_CONFIG, DriverInput, PortfolioLoader, SubCriterionInput,
+                      ValueEngine)
 from epm_formulas import FormulaError, compile_formula
 
 ANIO = "anio"
@@ -336,6 +337,91 @@ def compare_versions(projects: list, fw_a: Framework, fw_b: Framework, engine) -
         except ValueError as e:
             fila["error"] = str(e)
         filas.append(fila)
+    return filas
+
+
+# ── Interruptor, precios del asistente e importacion ─────────────────────────
+
+def active_framework(config: dict, base_dir: Path) -> Optional[Framework]:
+    """Version vigente si la biblioteca esta encendida; None si esta apagada. Encendida y
+    sin archivos validos es un error: nunca se cae en silencio a la lista anterior."""
+    seccion = config.get("value_framework") or {}
+    encendida = seccion.get("enabled", False)
+    if not isinstance(encendida, bool):
+        raise ValueError("value_framework.enabled debe ser true o false.")
+    if not encendida:
+        return None
+    return FrameworkStore(Path(base_dir) / seccion.get("path", "value_framework")).active()
+
+
+def apply_prices(fw: Framework, catalog: Optional[dict] = None) -> None:
+    """Lleva al catalogo del asistente el precio de cada modelo lineal del marco."""
+    catalog = BU_DRIVER_CONFIG if catalog is None else catalog
+    for a in fw.assignments:
+        m = fw.models[a.model_id]
+        info = catalog.get(a.bu, {}).get("sub_criteria", {}).get(m.measure)
+        alias = _alias_lineal(m)
+        if info is not None and alias:
+            info["price_COP"] = fw.prices[m.prices[alias]].value
+
+
+# columna del archivo -> (medida o medida por negocio, unidad en que llega el dato)
+COLUMNAS_IMPORTACION = {
+    "delta_ens": ("VD-1-A", "MWh/año"),
+    "delta_saidi": ("VD-1-B", "horas-cliente/año"),
+    "delta_agua": ("VD-1-C", "m3/año"),
+    "delta_opex": ("VD-2-A", "COP/año"),
+    "delta_conex": ({"TyD": "VD-3-A", "AyA": "VD-3-B", "Gas": "VD-3-C"}, "conexiones"),
+}
+CONVERSIONES = {("COP/año", "MM COP/año"): 1e-6}
+
+
+def import_answers(bu: str, column_values: dict, fw: Framework) -> tuple:
+    """Columnas delta_* -> (respuestas, errores). Una unidad que no coincide no se adivina."""
+    modelos = {fw.models[a.model_id].measure: fw.models[a.model_id]
+               for a in fw.assignments if a.bu == bu}
+    respuestas, errores = {}, []
+    for col, valor in column_values.items():
+        if col not in COLUMNAS_IMPORTACION or not valor or valor <= 0:
+            continue
+        medida, unidad = COLUMNAS_IMPORTACION[col]
+        if isinstance(medida, dict):
+            medida = medida.get(bu)
+        m = modelos.get(medida)
+        if m is None:
+            errores.append(f"{col}: el negocio {bu} no tiene la medida "
+                           f"{medida or 'asociada'}; el valor no se importa.")
+            continue
+        if not _alias_lineal(m):
+            errores.append(f"{col}: el modelo {m.id} requiere otras respuestas; "
+                           "el valor no se importa.")
+            continue
+        destino = m.unit.replace("³", "3")
+        factor = 1.0 if destino == unidad else CONVERSIONES.get((unidad, destino))
+        if factor is None:
+            errores.append(f"{col}: llega en {unidad} y la medida {medida} de {bu} usa "
+                           f"{m.unit}; el valor no se importa.")
+            continue
+        respuestas[medida] = {"delta": valor * factor}
+    return respuestas, errores
+
+
+def compare_import(path, config: dict, fw: Framework) -> list:
+    """VNT por proyecto al importar un archivo con la biblioteca apagada y con `fw`."""
+    apagada = copy.deepcopy(config)
+    apagada["value_framework"] = {"enabled": False}
+    actual, con_marco = PortfolioLoader(apagada), PortfolioLoader(apagada)
+    con_marco.framework = fw
+    antes, _ = actual.from_path(str(path))
+    despues, reporte = con_marco.from_path(str(path))
+    motor = ValueEngine(apagada)
+    filas = []
+    for a, b in zip(antes, despues):
+        va = motor.evaluate(a)["net_value_COP"]
+        vb = motor.evaluate(b)["net_value_COP"]
+        filas.append({"project_id": a.id, "business_unit": a.business_unit,
+                      "vnt_actual_COP": va, "vnt_biblioteca_COP": vb, "delta_COP": vb - va,
+                      "avisos": [w for w in reporte["warnings"] if w.startswith(f"{b.id}:")]})
     return filas
 
 

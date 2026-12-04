@@ -41,6 +41,7 @@ def _style_apply(styler, func, subset=None):
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
+from epm_value_library import active_framework, apply_prices, build_drivers, legacy_drivers
 from epm_core import (
     replacement_demand_by_year,
     ValueEngine, EnterpriseOptimizer, AssetDegradationEngine,
@@ -1934,6 +1935,16 @@ def get_config() -> dict:
     _cfg = load_config()
     apply_bu_driver_config(_cfg)
     return _cfg
+
+# Biblioteca de valor: None mientras este apagada. Encendida con archivos dañados detiene
+# la aplicación; nunca evalúa en silencio con la lista anterior.
+try:
+    VALUE_FW = active_framework(get_config(), Path(__file__).parent)
+except (OSError, ValueError, KeyError) as _e_vf:
+    st.error(f"La biblioteca de valor está encendida y no se puede leer: {_e_vf}")
+    st.stop()
+if VALUE_FW is not None:
+    apply_prices(VALUE_FW)
 
 def _closure_kwargs_for(project_id: str, action: dict) -> dict:
     """Arma los kwargs de cierre para WorkflowEngine.apply() cuando la acción
@@ -7229,35 +7240,32 @@ padding:12px 16px;margin-top:6px;">
                             st.warning("⚠️ Ingresa al menos un driver con valor > 0.")
                     else:
                         # ── Construir drivers (RULE_BASED usa lista vacía) ─────
-                        if _w_model_level == "RULE_BASED":
-                            _drivers_alt = []
-                        else:
-                            _vd_map_b: dict = {}
-                            for _sc_id, _sc_info in _sc_active.items():
-                                _delta = float(_drv_new.get(_sc_id, 0.0))
-                                if _w_meth == "concept_rating":
-                                    if _delta <= 3:
-                                        continue
-                                else:
-                                    if _delta <= 0:
-                                        continue
-                                _vd_id_b = _sc_info.get("vd_id", "VD-1")
-                                if _vd_id_b not in _vd_map_b:
-                                    _vd_map_b[_vd_id_b] = {"reto": _sc_info.get("reto", ""), "scs": []}
-                                _sc_type_b = "concept_rating" if _w_meth == "concept_rating" else "monetizable"
-                                _vd_map_b[_vd_id_b]["scs"].append(SubCriterionInput(
-                                    id=_sc_id,
-                                    label=_sc_info.get("label", _sc_id),
-                                    type=_sc_type_b,
-                                    delta_annual=_delta,
-                                    unit=_sc_info.get("unit", ""),
-                                    price_per_unit=float(_sc_info.get("price_COP", 0) or 0),
-                                    weight=1.0,
-                                ))
-                            _drivers_alt = [
-                                DriverInput(id=_vid, reto=_d["reto"], sub_criteria=_d["scs"], weight=1.0)
-                                for _vid, _d in _vd_map_b.items()
-                            ]
+                        _answers_alt, _fixed_alt = {}, {}
+                        if _w_model_level != "RULE_BASED":
+                            _answers_alt = {
+                                _sc_id: {"delta": float(_drv_new[_sc_id])}
+                                for _sc_id in _sc_active
+                                if float(_drv_new.get(_sc_id, 0.0)) > 0}
+                            if _w_meth == "asset_aware" and _answers_alt:
+                                # el monto viene de la perdida esperada evitada, no del precio
+                                _fixed_alt = {_aw_sc_id: _aw_eal_mm * 1e6}
+                        try:
+                            if _w_model_level == "RULE_BASED":
+                                _drivers_alt = []
+                            elif VALUE_FW is None:
+                                _drivers_alt = legacy_drivers(
+                                    _sc_active,
+                                    {k: v["delta"] for k, v in _answers_alt.items()}, _w_meth)
+                            else:
+                                _drivers_alt = build_drivers(VALUE_FW, _w_bu, _answers_alt, _w_meth)
+                        except ValueError as _e_marco:
+                            st.error(f"La biblioteca de valor no puede evaluar estas respuestas: {_e_marco}")
+                            st.stop()
+                        _value_trace = dict(
+                            framework_version=VALUE_FW.version if VALUE_FW else 0,
+                            value_answers=_answers_alt,
+                            value_methodology=_w_meth,
+                            value_fixed_cop=_fixed_alt)
                         _grp_id = st.session_state.get("w_duel_group_id",
                                                         f"DUEL-{_w_year}")
                         _ts_alt = datetime.now().strftime("%H%M%S")
@@ -7335,6 +7343,7 @@ padding:12px 16px;margin-top:6px;">
                             execution_year=_w_year,
                             optimal_year=_w_year,   # provisional — será reemplazado
                             drivers=_drivers_alt,
+                            **_value_trace,
                             risk_components=_risk_components_alt,
                             analysis_horizon_years=st.session_state.get("w_analysis_horizon_years") or 0,
                             construction_years=_d_constr,
@@ -7383,6 +7392,7 @@ padding:12px 16px;margin-top:6px;">
                             execution_year=_w_year,
                             optimal_year=_opt_yr_real,   # ← emerge del motor
                             drivers=_drivers_alt,
+                            **_value_trace,
                             risk_components=_risk_components_alt,
                             analysis_horizon_years=st.session_state.get("w_analysis_horizon_years") or 0,
                             construction_years=_d_constr,
@@ -14045,6 +14055,8 @@ with _tab_config:
         for sc in vd.get("sub_criteria", []):
             sc_index[sc["id"]] = sc
 
+    if VALUE_FW is not None:
+        st.info("Los precios se administran en la biblioteca de valor")
     for i, (sc_id, label, bu_note) in enumerate(price_fields):
         sc = sc_index.get(sc_id, {})
         current_price = sc.get("price_per_unit_COP", 0)
@@ -14054,6 +14066,7 @@ with _tab_config:
                 0, 100_000_000,
                 int(current_price), 1000,
                 key=f"price_{sc_id}",
+                disabled=VALUE_FW is not None,
                 help=f"Fuente: {sc.get('_fuente','—')}"
             )
 
@@ -14309,7 +14322,7 @@ with _tab_config:
                 }
             cfg["proportionality_thresholds_COP"] = _thresh_save
             # Precios regulatorios de value drivers
-            for _sc_id, _label, _bu_note in price_fields:
+            for _sc_id, _label, _bu_note in (price_fields if VALUE_FW is None else []):
                 _new_price = st.session_state.get(f"price_{_sc_id}")
                 if _new_price is None:
                     continue

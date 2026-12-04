@@ -1,4 +1,8 @@
 {
+  "value_framework": {
+    "enabled": false,
+    "path": "value_framework"
+  },
   "_metadata": {
     "version": "3.8.0",
     "created": "2026-04-23",

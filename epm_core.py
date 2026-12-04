@@ -137,6 +137,8 @@ except ImportError:
 # versión sigue el esquema de config.json para que una fusión entre ambos no
 # quede reportando versiones distintas del mismo esquema.
 DEFAULT_CONFIG = {
+    # Biblioteca de valor: apagada hasta que se revisen las diferencias de importacion.
+    "value_framework": {"enabled": False, "path": "value_framework"},
     "_metadata": {
         "version": "3.8.0",
         "author": "ASPD — Gerencia Planeación EPM",
@@ -11507,6 +11509,10 @@ class PortfolioLoader:
     def __init__(self, config: dict = None):
         self.config = config or DEFAULT_CONFIG
         self._engine = ValueEngine(self.config)
+        self.framework = None
+        if (self.config.get("value_framework") or {}).get("enabled", False) is not False:
+            from epm_value_library import active_framework  # importa este modulo: carga diferida
+            self.framework = active_framework(self.config, Path(__file__).parent)
 
     # ── Carga principal ───────────────────────────────────────────────────────
 
@@ -11729,7 +11735,12 @@ class PortfolioLoader:
                 pass
 
             # Drivers desde columnas delta_*
-            drivers = self._build_drivers(g, bu)
+            respuestas: dict = {}
+            if self.framework is None:
+                drivers = self._build_drivers(g, bu)
+            else:
+                drivers, respuestas, avisos_marco = self._library_drivers(g, bu)
+                warnings.extend(f"{pid}: {a}" for a in avisos_marco)
 
             # Si no hay drivers, crear uno vacío para que el motor no falle
             if not drivers:
@@ -11760,6 +11771,9 @@ class PortfolioLoader:
                 costs=costs,
                 execution_year=exec_yr, optimal_year=opt_yr,
                 drivers=drivers, risk_components=[risk] if risk else [],
+                framework_version=self.framework.version if self.framework else 0,
+                value_answers=respuestas,
+                value_methodology="driver_based" if self.framework else "",
                 is_mandatory=is_mand,
                 is_committed=is_committed_flag,
                 committed_year=committed_yr,
@@ -11831,6 +11845,13 @@ class PortfolioLoader:
             "n_projects": len(projects),
         }
         return projects, report
+
+    def _library_drivers(self, g, bu: str) -> tuple:
+        """Columnas delta_* valoradas con la biblioteca: (drivers, respuestas, avisos)."""
+        from epm_value_library import COLUMNAS_IMPORTACION, build_drivers, import_answers
+        valores = {col: _parse_cop(g(col)) for col in COLUMNAS_IMPORTACION}
+        respuestas, avisos = import_answers(bu, valores, self.framework)
+        return build_drivers(self.framework, bu, respuestas), respuestas, avisos
 
     def _build_drivers(self, g, bu: str) -> List[DriverInput]:
         """
