@@ -2010,3 +2010,33 @@ La disciplina es la misma en los once grupos: **no basta con probar que el
 código no falla, hay que reproducir el valor con un cálculo independiente**.
 Un mutante que sobrevive es un camino por el que una implementación
 equivocada aprobaría la entrega. Total: 111/111 mutantes probados mueren.
+
+### D-30 · Biblioteca de valor, entrega 1 (apagada)
+
+**Causa raíz.** Las fórmulas de valor estaban fijas en el código, había tres listas de precios (la de
+`value_drivers`, que usan la importación y la pestaña Config; la de `bu_driver_config`, que usa el
+asistente; y `shadow_prices_indicators`, que no lee ningún `.py`) y 12 códigos tienen precio distinto entre
+las dos primeras. Decisión del usuario (2026-12-03): biblioteca de modelos como Copperleaf, roles analista y
+admin. Diseño y plan en `docs/superpowers/`.
+
+**Cambio.** `epm_formulas.py` (intérprete sin `eval`); `epm_value_library.py` (modelos, precios, pesos,
+validación, versiones con propuesta, aprobación, devolución y reversión; quien propone no aprueba);
+`value_framework/versions/v0001.json` con los 36 indicadores; beneficio que puede variar por año; la
+sensibilidad de beneficio escala también esas series; cada proyecto guarda versión, respuestas y metodología;
+ambos optimizadores rechazan portafolios con versiones mezcladas; interruptor
+`value_framework.enabled`, **apagado**.
+
+**Pruebas.** `test_value_library.py`: 51, OK. Mismas respuestas ⇒ mismo VNT que antes, por indicador, negocio y
+las tres metodologías. Suite: 401, OK. Simulaciones: 103/103. Asistente de punta a punta con la biblioteca
+apagada y encendida: mismo VNT; con el índice dañado la aplicación se detiene con el error.
+
+**Lo que sigue abierto.**
+- Encender la biblioteca requiere permiso del usuario; diferencias de importación en
+  `docs/superpowers/specs/2026-12-diferencias-de-importacion.md`.
+- Defecto previo: con metodología «concept_rating» el asistente entrega beneficio 0 (no hay `scale_max_COP`).
+  Se reproduce; corregirlo necesita las escalas en pesos por indicador.
+- Encendida, el asistente solo pregunta una cantidad por indicador; fórmulas con varias preguntas esperan las
+  pantallas (entregas 3 y 4).
+- Modelos de riesgo (entrega 2), pantallas y usuarios (entrega 3), limpieza de interfaz (entrega 4).
+- El asistente de consola (`_capture_sc`) sigue con `value_drivers`; `shadow_prices_indicators` no se carga.
+- Sin autenticación, «quien propone no aprueba» se apoya en la identidad declarada.
